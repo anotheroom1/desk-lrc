@@ -1,0 +1,336 @@
+# Desk LRC — synced lyrics widget for Noctalia, styled after wyt4r's LyricsWidget.
+#
+# service -> follows the active MPRIS player, looks lyrics up (sidecar .lrc file,
+#            then online providers), caches them and publishes noctalia.state "lyrics".
+#            Service modules are adapted from the official noctalia/lyrics plugin (MIT).
+# desktop -> renders the lyrics as a centred, clipped scrolling block: the active
+#            line is full size and bright, the surrounding lines are smaller and dim.
+
+id = "anotheroom/desk-lrc"
+name = "Desk LRC"
+version = "0.1.0"
+plugin_api = 52
+author = "anotheroom"
+license = "MIT"
+dependencies = []
+tags = ["music", "media", "lyrics", "desktop", "lockscreen"]
+icon = "microphone-2"
+description = "Synced lyrics on the desktop and lockscreen: the current line large and bright, surrounding lines smaller and dimmed, with optional AI translation."
+
+# ── AI translation (plugin-level, shared by the service and desktop widget) ──
+
+[[setting]]
+key = "translate_language"
+type = "string"
+label_key = "settings.translate_language.label"
+description_key = "settings.translate_language.description"
+default = "id"
+
+[[setting]]
+key = "ai_base_url"
+type = "string"
+label_key = "settings.ai_base_url.label"
+description_key = "settings.ai_base_url.description"
+default = "https://api.openai.com/v1"
+
+[[setting]]
+key = "ai_api_key"
+type = "string"
+label_key = "settings.ai_api_key.label"
+description_key = "settings.ai_api_key.description"
+default = ""
+secret = true
+
+[[setting]]
+key = "ai_model"
+type = "string"
+label_key = "settings.ai_model.label"
+description_key = "settings.ai_model.description"
+default = "gpt-4o-mini"
+
+[[setting]]
+key = "ai_prompt"
+type = "string"
+label_key = "settings.ai_prompt.label"
+description_key = "settings.ai_prompt.description"
+default = ""
+
+[[setting]]
+key = "ai_romanization"
+type = "bool"
+label_key = "settings.ai_romanization.label"
+description_key = "settings.ai_romanization.description"
+default = true
+
+[[setting]]
+key = "romanization_languages"
+type = "string_list"
+label_key = "settings.romanization_languages.label"
+description_key = "settings.romanization_languages.description"
+default = [
+  "Japanese",
+  "Korean",
+  "Chinese",
+  "Arabic",
+  "Hindi",
+  "Punjabi",
+  "Thai",
+  "Russian",
+  "Ukrainian",
+  "Serbian",
+  "Bulgarian",
+  "Belarusian",
+  "Kyrgyz",
+  "Macedonian",
+]
+
+# ── Lyrics providers ────────────────────────────────────────────────────────
+
+[[setting]]
+key = "provider_lrcmux"
+type = "bool"
+label_key = "settings.provider_lrcmux.label"
+description_key = "settings.provider_lrcmux.description"
+default = true
+
+[[setting]]
+key = "provider_lyricsplus"
+type = "bool"
+label_key = "settings.provider_lyricsplus.label"
+description_key = "settings.provider_lyricsplus.description"
+default = true
+
+[[setting]]
+key = "provider_lrclib"
+type = "bool"
+label_key = "settings.provider_lrclib.label"
+description_key = "settings.provider_lrclib.description"
+default = true
+
+[[setting]]
+key = "provider_kugou"
+type = "bool"
+label_key = "settings.provider_kugou.label"
+description_key = "settings.provider_kugou.description"
+default = true
+
+[[setting]]
+key = "provider_netease"
+type = "bool"
+label_key = "settings.provider_netease.label"
+description_key = "settings.provider_netease.description"
+default = true
+
+[[setting]]
+key = "custom_provider_url"
+type = "string"
+label_key = "settings.custom_provider_url.label"
+description_key = "settings.custom_provider_url.description"
+default = ""
+
+[[service]]
+id = "service"
+entry = "service.luau"
+
+[[desktop_widget]]
+id = "desktop"
+entry = "desktop.luau"
+
+  [[desktop_widget.setting]]
+  key = "font_size"
+  type = "int"
+  label_key = "settings.font_size.label"
+  description_key = "settings.font_size.description"
+  default = 22
+  min = 8
+  max = 96
+
+  [[desktop_widget.setting]]
+  key = "inactive_font_size"
+  type = "int"
+  label_key = "settings.inactive_font_size.label"
+  description_key = "settings.inactive_font_size.description"
+  default = 16
+  min = 6
+  max = 96
+
+  [[desktop_widget.setting]]
+  key = "width"
+  type = "int"
+  label_key = "settings.width.label"
+  description_key = "settings.width.description"
+  default = 640
+  min = 100
+  max = 4000
+
+  [[desktop_widget.setting]]
+  key = "visible_lines"
+  type = "int"
+  label_key = "settings.visible_lines.label"
+  description_key = "settings.visible_lines.description"
+  default = 5
+  min = 1
+  max = 15
+
+  [[desktop_widget.setting]]
+  key = "active_line"
+  type = "int"
+  label_key = "settings.active_line.label"
+  description_key = "settings.active_line.description"
+  default = 2
+  min = 1
+  max = 15
+
+  [[desktop_widget.setting]]
+  key = "active_color"
+  type = "color"
+  label_key = "settings.active_color.label"
+  description_key = "settings.active_color.description"
+  default = "#ffffff"
+
+  [[desktop_widget.setting]]
+  key = "inactive_color"
+  type = "color"
+  label_key = "settings.inactive_color.label"
+  description_key = "settings.inactive_color.description"
+  default = "#d5d5d5"
+
+  [[desktop_widget.setting]]
+  key = "text_outline"
+  type = "bool"
+  label_key = "settings.text_outline.label"
+  description_key = "settings.text_outline.description"
+  default = true
+
+  [[desktop_widget.setting]]
+  key = "text_outline_width"
+  type = "int"
+  label_key = "settings.text_outline_width.label"
+  description_key = "settings.text_outline_width.description"
+  default = 2
+  min = 0
+  max = 8
+
+  [[desktop_widget.setting]]
+  key = "text_outline_color"
+  type = "color"
+  label_key = "settings.text_outline_color.label"
+  description_key = "settings.text_outline_color.description"
+  default = "#000000"
+
+  [[desktop_widget.setting]]
+  key = "font_family"
+  type = "string"
+  label_key = "settings.font_family.label"
+  description_key = "settings.font_family.description"
+  default = "Monocraft"
+
+  [[desktop_widget.setting]]
+  key = "animate"
+  type = "bool"
+  label_key = "settings.animate.label"
+  description_key = "settings.animate.description"
+  default = true
+
+  [[desktop_widget.setting]]
+  key = "hide_when_no_media"
+  type = "bool"
+  label_key = "settings.hide_when_no_media.label"
+  description_key = "settings.hide_when_no_media.description"
+  default = true
+
+  [[desktop_widget.setting]]
+  key = "hide_when_idle"
+  type = "bool"
+  label_key = "settings.hide_when_idle.label"
+  description_key = "settings.hide_when_idle.description"
+  default = false
+
+  [[desktop_widget.setting]]
+  key = "hide_when_loading"
+  type = "bool"
+  label_key = "settings.hide_when_loading.label"
+  description_key = "settings.hide_when_loading.description"
+  default = true
+
+  [[desktop_widget.setting]]
+  key = "hide_when_no_lyrics"
+  type = "bool"
+  label_key = "settings.hide_when_no_lyrics.label"
+  description_key = "settings.hide_when_no_lyrics.description"
+  default = true
+
+  [[desktop_widget.setting]]
+  key = "translation_mode"
+  type = "select"
+  label_key = "settings.translation_mode.label"
+  description_key = "settings.translation_mode.description"
+  default = "below"
+  options = [
+    { value = "below", label_key = "settings.translation_mode.options.below" },
+    { value = "replace", label_key = "settings.translation_mode.options.replace" },
+  ]
+
+  [[desktop_widget.setting]]
+  key = "translation_font_size"
+  type = "int"
+  label_key = "settings.translation_font_size.label"
+  description_key = "settings.translation_font_size.description"
+  default = 12
+  min = 6
+  max = 96
+
+  [[desktop_widget.setting]]
+  key = "translation_color"
+  type = "color"
+  label_key = "settings.translation_color.label"
+  description_key = "settings.translation_color.description"
+  default = "#a8a8a8"
+
+  [[desktop_widget.setting]]
+  key = "show_translation"
+  type = "bool"
+  label_key = "settings.show_translation.label"
+  description_key = "settings.show_translation.description"
+  default = true
+
+  [[desktop_widget.setting]]
+  key = "romanization_font_size"
+  type = "int"
+  label_key = "settings.romanization_font_size.label"
+  description_key = "settings.romanization_font_size.description"
+  default = 12
+  min = 6
+  max = 96
+
+  [[desktop_widget.setting]]
+  key = "romanization_color"
+  type = "color"
+  label_key = "settings.romanization_color.label"
+  description_key = "settings.romanization_color.description"
+  default = "#c0c0c0"
+
+  [[desktop_widget.setting]]
+  key = "show_romanization"
+  type = "bool"
+  label_key = "settings.show_romanization.label"
+  description_key = "settings.show_romanization.description"
+  default = true
+
+# ── Bar button: microphone glyph, toggles the control panel ────────────────
+
+[[widget]]
+id = "bar"
+entry = "bar.luau"
+
+# ── Control panel opened from the bar widget ───────────────────────────────
+
+[[panel]]
+id = "panel"
+entry = "panel.luau"
+width = 380
+height = "content"
+max_height = 640
+placement = "attached"
+position = "auto"
+open_near_click = true

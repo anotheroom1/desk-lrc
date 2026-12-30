@@ -1,0 +1,219 @@
+{
+  "bar": {
+    "tooltip": "Desk LRC control panel"
+  },
+  "panel": {
+    "active_line": "Active Line",
+    "ai_enable": "Translate",
+    "ai_translation": "AI Translation",
+    "apply": "Apply",
+    "copied": "Copied lyric",
+    "copy": "Copy",
+    "expand": "Expand search",
+    "language": "Language",
+    "language_placeholder": "id / en / ja",
+    "minimize": "Minimize search",
+    "no_lyrics": "No lyrics for this track",
+    "no_track": "Nothing playing",
+    "offset": "Offset",
+    "outline_color": "Outline Color",
+    "outline_width": "Outline Width",
+    "reset": "Reset",
+    "retranslate": "Re-translate",
+    "search": "Search Lyrics",
+    "search_button": "Search",
+    "search_error": "Search failed",
+    "search_offline": "Search unavailable in offline mode",
+    "search_placeholder": "Song title or artist",
+    "searching": "Searching…",
+    "no_results": "No results",
+    "select_hint": "Click a result to use it for this track",
+    "settings": "Settings",
+    "show_lyrics": "Show Lyrics",
+    "show_romanization": "Show Romanization",
+    "show_translation": "Show Translation",
+    "text_outline": "Text Outline",
+    "translation": {
+      "disabled": "Translation off",
+      "empty": "Translation off",
+      "error": "Translation failed",
+      "idle": "Not translated",
+      "loading": "Translating…",
+      "offline": "Translation offline",
+      "ready": "Translated"
+    },
+    "status": {
+      "error": "Lyrics lookup failed",
+      "idle": "Nothing playing",
+      "loading": "Loading lyrics…",
+      "not_found": "No lyrics found",
+      "offline": "Lyrics unavailable offline",
+      "ready": "Lyrics ready"
+    }
+  },
+  "ipc": {
+    "offset": "Lyrics offset {value}",
+    "offset_usage": "Use offset +MS, offset -MS, offset MS or offset reset",
+    "status": "{title}\nSource: {source}\nRecording: {recording} s, track: {track} s\nOffset: {offset}",
+    "title": "Desk LRC",
+    "unknown": "Unknown command: {event}"
+  },
+  "settings": {
+    "active_color": {
+      "description": "Color of the current lyric line",
+      "label": "Active Color"
+    },
+    "active_line": {
+      "description": "Which visible row (1-based) shows the active lyric line; clamped to the number of visible lines",
+      "label": "Active Line"
+    },
+    "ai_api_key": {
+      "description": "API key for the AI endpoint. Leave empty for local endpoints that do not need one.",
+      "label": "AI API Key"
+    },
+    "ai_base_url": {
+      "description": "Base URL of an OpenAI-compatible API, without /chat/completions (for example https://api.openai.com/v1 or http://localhost:11434/v1).",
+      "label": "AI Base URL"
+    },
+    "ai_prompt": {
+      "description": "Optional custom system prompt for translation. Placeholders: {language}, {count}. Leave empty for the built-in prompt. The JSON output instruction is always appended.",
+      "label": "AI Prompt"
+    },
+    "ai_romanization": {
+      "description": "Ask the AI to also romanize lyric lines in the configured romanization languages and show them between the original and translation",
+      "label": "AI Romanization"
+    },
+    "romanization_languages": {
+      "description": "Languages that get a romanization line. Lines in other languages or scripts (including Latin-script lyrics) are left without romanization.",
+      "label": "Romanization Languages"
+    },
+    "romanization_color": {
+      "description": "Color of the romanization line",
+      "label": "Romanization Color"
+    },
+    "show_romanization": {
+      "description": "Show the romanization line between the original and translation",
+      "label": "Show Romanization"
+    },
+    "show_translation": {
+      "description": "Show the translated line below the original lyric",
+      "label": "Show Translation"
+    },
+    "romanization_font_size": {
+      "description": "Text size of the romanization line in pixels",
+      "label": "Romanization Font Size"
+    },
+    "ai_model": {
+      "description": "Model name sent to the API, for example gpt-4o-mini, llama3.2 or gemini-2.0-flash.",
+      "label": "AI Model"
+    },
+    "custom_provider_url": {
+      "description": "Optional URL template asked first for each track. Placeholders: {title}, {artist}, {album}, {duration}, {query}. Response can be raw LRC or JSON with syncedLyrics/plainLyrics/instrumental. Include {query} to also use it in manual search.",
+      "label": "Custom Provider URL"
+    },
+    "provider_kugou": {
+      "description": "Use KuGou as a lyrics provider",
+      "label": "KuGou"
+    },
+    "provider_lrclib": {
+      "description": "Use LRCLIB as a lyrics provider and in manual search",
+      "label": "LRCLIB"
+    },
+    "provider_lrcmux": {
+      "description": "Use lrcmux as a lyrics provider",
+      "label": "lrcmux"
+    },
+    "provider_lyricsplus": {
+      "description": "Use LyricsPlus as a lyrics provider",
+      "label": "LyricsPlus"
+    },
+    "provider_netease": {
+      "description": "Use NetEase Cloud Music as a lyrics provider and in manual search",
+      "label": "NetEase"
+    },
+    "animate": {
+      "description": "Animate line changes and the widget appearing or disappearing",
+      "label": "Animate"
+    },
+    "font_family": {
+      "description": "Font family for the lyrics. The bundled Monocraft font is used when available.",
+      "label": "Font Family"
+    },
+    "font_size": {
+      "description": "Text size of the active line in pixels",
+      "label": "Font Size"
+    },
+    "hide_when_idle": {
+      "description": "Hide the widget while the player is paused or stopped",
+      "label": "Hide When Idle"
+    },
+    "hide_when_loading": {
+      "description": "Hide the widget while lyrics are being looked up",
+      "label": "Hide While Loading"
+    },
+    "hide_when_no_lyrics": {
+      "description": "Hide when no lyrics are found or the track is instrumental",
+      "label": "Hide When Not Found"
+    },
+    "hide_when_no_media": {
+      "description": "Hide the widget when no media player is active",
+      "label": "Hide Without Media"
+    },
+    "inactive_color": {
+      "description": "Color of the surrounding lyric lines",
+      "label": "Inactive Color"
+    },
+    "inactive_font_size": {
+      "description": "Text size of the surrounding lines in pixels",
+      "label": "Inactive Font Size"
+    },
+    "text_outline": {
+      "description": "Draw an outline behind the lyric text",
+      "label": "Text Outline"
+    },
+    "text_outline_width": {
+      "description": "Outline thickness in pixels around each lyric line (0–8)",
+      "label": "Text Outline Width"
+    },
+    "text_outline_color": {
+      "description": "Color of the outline behind the lyric text",
+      "label": "Text Outline Color"
+    },
+    "visible_lines": {
+      "description": "Number of lyric rows in the clipped viewport",
+      "label": "Visible Lines"
+    },
+    "translate_language": {
+      "description": "Target language code or name passed to the AI, for example id, en, ja or Indonesian.",
+      "label": "Translation Language"
+    },
+    "translation_color": {
+      "description": "Color of translated lines when shown below the original",
+      "label": "Translation Color"
+    },
+    "translation_font_size": {
+      "description": "Text size of translated lines shown below the original in pixels",
+      "label": "Translation Font Size"
+    },
+    "translation_mode": {
+      "description": "Show the translation below each line or replace the original line when a translation is available",
+      "label": "Translation Display",
+      "options": {
+        "below": "Below original",
+        "replace": "Replace original"
+      }
+    },
+    "width": {
+      "description": "Width of the lyric block in pixels",
+      "label": "Width"
+    }
+  },
+  "status": {
+    "error": "Lyrics lookup failed",
+    "instrumental": "Instrumental",
+    "loading": "Loading lyrics…",
+    "not_found": "No lyrics found",
+    "nothing-playing": "Nothing playing",
+    "offline": "Lyrics unavailable in offline mode"
+  }
+}
