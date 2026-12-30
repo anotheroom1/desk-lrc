@@ -382,7 +382,19 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
     local lines, romanizations = parseTranslations(response.body, #texts, cfg.romanize)
     if lines == nil then
       failedUntil[key] = noctalia.nowMs() + RETRY_MS
-      noctalia.log("desk-lrc: translation response could not be parsed")
+      local body = noctalia.json.decode(response.body)
+      local errorValue = type(body) == "table" and body.error or nil
+      local message = nil
+      if type(errorValue) == "table" then
+        message = errorValue.message or errorValue.code
+      elseif type(errorValue) == "string" then
+        message = errorValue
+      end
+      if type(message) == "string" and message ~= "" then
+        noctalia.log("desk-lrc: translation failed: " .. string.sub(message, 1, 240))
+      else
+        noctalia.log("desk-lrc: translation response could not be parsed")
+      end
       return
     end
     if cfg.romanize then

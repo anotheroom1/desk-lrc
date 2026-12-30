@@ -103,6 +103,25 @@ local function effectiveActiveLine()
   return 2
 end
 
+local render
+
+local function effectiveGap(overrideKey, effectiveKey, fallback)
+  local override = noctalia.state.get(overrideKey)
+  if type(override) == "number" then
+    return math.max(0, math.min(64, math.floor(override)))
+  end
+  local effective = noctalia.state.get(effectiveKey)
+  if type(effective) == "number" then
+    return math.max(0, math.min(64, math.floor(effective)))
+  end
+  return fallback
+end
+
+local function setGapOverride(overrideKey, value)
+  noctalia.state.set(overrideKey, math.max(0, math.min(64, math.floor(tonumber(value) or 0))))
+  render()
+end
+
 local function currentLineInfo()
   local lyrics = noctalia.state.get("lyrics")
   local player = noctalia.mediaPlayer()
@@ -163,8 +182,6 @@ local function formatDuration(ms)
   return string.format("%d:%02d", total // 60, total % 60)
 end
 
-local render
-
 local function sendRequest(request)
   requestSeq += 1
   request.id = tostring(noctalia.nowMs()) .. ":" .. tostring(requestSeq)
@@ -194,6 +211,9 @@ render = function()
   local activeLine = effectiveActiveLine()
   local showRomanization = effectiveShowRomanization()
   local showTranslation = effectiveShowTranslation()
+  local lyricGap = effectiveGap("lyric_gap_override", "lyric_gap_effective", 6)
+  local elementGap = effectiveGap("element_gap_override", "element_gap_effective", 0)
+  local translationGap = effectiveGap("translation_gap_override", "translation_gap_effective", 0)
   local visible = noctalia.state.get("ui_visible") ~= false
   local offsetMs = if info.applies and lyrics ~= nil then (lyrics.offsetMs or 0) else 0
   if offsetDraft ~= nil then
@@ -510,6 +530,55 @@ render = function()
       onChange = "onActiveLineChange",
     }),
   }))
+
+  -- Spacing controls
+  table.insert(rows, ui.column({ gap = 4 }, {
+    ui.label({
+      key = "lyric-gap-label",
+      text = noctalia.tr("panel.lyric_gap") .. ": " .. tostring(lyricGap) .. " px",
+      fontSize = 12,
+      color = "on_surface/0.7",
+    }),
+    ui.slider({
+      key = "lyric-gap-slider",
+      min = 0,
+      max = 64,
+      step = 1,
+      value = lyricGap,
+      controlSize = "sm",
+      onChange = "onLyricGapChange",
+    }),
+    ui.label({
+      key = "element-gap-label",
+      text = noctalia.tr("panel.element_gap") .. ": " .. tostring(elementGap) .. " px",
+      fontSize = 12,
+      color = "on_surface/0.7",
+    }),
+    ui.slider({
+      key = "element-gap-slider",
+      min = 0,
+      max = 64,
+      step = 1,
+      value = elementGap,
+      controlSize = "sm",
+      onChange = "onElementGapChange",
+    }),
+    ui.label({
+      key = "translation-gap-label",
+      text = noctalia.tr("panel.translation_gap") .. ": " .. tostring(translationGap) .. " px",
+      fontSize = 12,
+      color = "on_surface/0.7",
+    }),
+    ui.slider({
+      key = "translation-gap-slider",
+      min = 0,
+      max = 64,
+      step = 1,
+      value = translationGap,
+      controlSize = "sm",
+      onChange = "onTranslationGapChange",
+    }),
+  }))
   table.insert(rows, ui.row({ gap = 10, align = "center" }, {
     ui.label({
       key = "translate-label",
@@ -750,6 +819,18 @@ function onActiveLineChange(value)
   local line = math.max(1, math.min(15, math.floor(tonumber(value) or 1)))
   noctalia.state.set("active_line_override", line)
   render()
+end
+
+function onLyricGapChange(value)
+  setGapOverride("lyric_gap_override", value)
+end
+
+function onElementGapChange(value)
+  setGapOverride("element_gap_override", value)
+end
+
+function onTranslationGapChange(value)
+  setGapOverride("translation_gap_override", value)
 end
 
 function pickOutlineColor()

@@ -173,6 +173,33 @@ entry = "desktop.luau"
   max = 15
 
   [[desktop_widget.setting]]
+  key = "lyric_gap"
+  type = "int"
+  label_key = "settings.lyric_gap.label"
+  description_key = "settings.lyric_gap.description"
+  default = 6
+  min = 0
+  max = 64
+
+  [[desktop_widget.setting]]
+  key = "element_gap"
+  type = "int"
+  label_key = "settings.element_gap.label"
+  description_key = "settings.element_gap.description"
+  default = 0
+  min = 0
+  max = 64
+
+  [[desktop_widget.setting]]
+  key = "translation_gap"
+  type = "int"
+  label_key = "settings.translation_gap.label"
+  description_key = "settings.translation_gap.description"
+  default = 0
+  min = 0
+  max = 64
+
+  [[desktop_widget.setting]]
   key = "active_line"
   type = "int"
   label_key = "settings.active_line.label"
@@ -328,9 +355,9 @@ entry = "bar.luau"
 [[panel]]
 id = "panel"
 entry = "panel.luau"
-width = 380
+width = 520
 height = "content"
-max_height = 640
+max_height = 720
 placement = "attached"
 position = "auto"
 open_near_click = true

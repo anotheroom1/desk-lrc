@@ -9,8 +9,11 @@
     "apply": "Apply",
     "copied": "Copied lyric",
     "copy": "Copy",
+    "element_gap": "Element Spacing",
     "expand": "Expand search",
     "language": "Language",
+    "lyric_gap": "Lyric Spacing",
+    "translation_gap": "Romanization–Translation Spacing",
     "language_placeholder": "id / en / ja",
     "minimize": "Minimize search",
     "no_lyrics": "No lyrics for this track",
@@ -90,6 +93,18 @@
     "romanization_color": {
       "description": "Color of the romanization line",
       "label": "Romanization Color"
+    },
+    "lyric_gap": {
+      "description": "Vertical spacing between lyric lines in pixels",
+      "label": "Lyric Spacing"
+    },
+    "element_gap": {
+      "description": "Vertical spacing between elements inside one lyric (original, romanization, translation) in pixels",
+      "label": "Element Spacing"
+    },
+    "translation_gap": {
+      "description": "Extra spacing between the romanization row and the translation row in pixels",
+      "label": "Romanization–Translation Spacing"
     },
     "show_romanization": {
       "description": "Show the romanization line between the original and translation",

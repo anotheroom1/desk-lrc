@@ -1845,3 +1845,15 @@ function onIpc(event, payload)
     noctalia.notifyError(noctalia.tr("ipc.title"), noctalia.tr("ipc.unknown", { event = event }))
   end
 end
+
+-- React to control-panel requests immediately instead of waiting for the next
+-- 250 ms poll tick.
+noctalia.state.watch("control_request", function(_value)
+  poll()
+end)
+noctalia.state.watch("search_request", function(_value)
+  poll()
+end)
+noctalia.state.watch("lyric_select_request", function(_value)
+  poll()
+end)

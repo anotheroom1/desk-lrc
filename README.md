@@ -91,6 +91,7 @@ provides runtime controls without editing Noctalia's settings file:
 - **Show Romanization** — hides/shows the romanization row at runtime (`show_romanization_override`); the romanization is still generated while `ai_romanization` is on.
 - **Show Translation** — hides/shows the translated row at runtime (`show_translation_override`).
 - **Active Line** slider (1–15) — which visible row shows the active lyric line (clamped to `visible_lines`; default `2`).
+- **Lyric Spacing**, **Element Spacing**, and **Romanization–Translation Spacing** sliders (0–64 px) — adjust spacing between lyric lines, between elements inside a lyric, and between the romanization and translation rows.
 - **AI Translation** button (**Translate**) — requests a translation from the AI for the current track once. It never requests automatically on track change; cached translations are still shown when available. While the request runs the button reads **Translating…** and is disabled.
 - **Text Outline** — overrides the desktop widget's `text_outline` at runtime.
 - **Outline Width** slider (0–8 px) and **Outline Color** button (opens Noctalia's color picker) — override the outline at runtime.
@@ -105,8 +106,11 @@ provides runtime controls without editing Noctalia's settings file:
 Runtime overrides live in `noctalia.state` (`ui_visible`,
 `translate_language_override`, `text_outline_override`,
 `text_outline_width_override`, `text_outline_color_override`,
-`show_romanization_override`, `active_line_override`) and are cleared when
-Noctalia restarts. Permanent defaults stay in the plugin/desktop-widget
+`show_romanization_override`, `show_translation_override`,
+`active_line_override`, `lyric_gap_override`, `element_gap_override`,
+`translation_gap_override`) and are cleared when Noctalia restarts. The desktop
+widget and service watch these override/request keys directly, so control-panel
+changes apply immediately instead of waiting for the 250 ms poll. Permanent defaults stay in the plugin/desktop-widget
 settings. One-shot actions (Translate, Re-translate, offset, search, selecting
 a search result) are sent through `control_request` / `search_request` /
 `lyric_select_request`.
@@ -119,6 +123,9 @@ a search result) are sent through `control_request` / `search_request` /
 | `inactive_font_size` | `int` | `16` | Text size of the surrounding lines in pixels (6–96). |
 | `width` | `int` | `640` | Width of the lyric block in pixels (100–4000). |
 | `visible_lines` | `int` | `5` | Number of lyric rows in the clipped viewport (1–15). |
+| `lyric_gap` | `int` | `6` | Vertical spacing between lyric lines in pixels (0–64). |
+| `element_gap` | `int` | `0` | Vertical spacing between elements inside one lyric (original, romanization, translation) in pixels (0–64). |
+| `translation_gap` | `int` | `0` | Extra spacing between the romanization row and the translation row in pixels (0–64). |
 | `active_line` | `int` | `2` | Which visible row (1-based) shows the active lyric line (1–15, clamped to `visible_lines`). |
 | `active_color` | `color` | `#ffffff` | Color of the active line. |
 | `inactive_color` | `color` | `#d5d5d5` | Color of the surrounding lines (matches `Qt.darker("#ffffff", 1.2)`). |

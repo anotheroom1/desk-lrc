@@ -43,6 +43,9 @@ local ROMANIZATION_COLOR = noctalia.getConfig("romanization_color") or "#c0c0c0"
 local AI_ROMANIZATION = noctalia.getConfig("ai_romanization") == true
 local SHOW_ROMANIZATION = noctalia.getConfig("show_romanization") ~= false
 local SHOW_TRANSLATION = noctalia.getConfig("show_translation") ~= false
+local LYRIC_GAP = math.floor(clamp(tonumber(noctalia.getConfig("lyric_gap")) or 6, 0, 64))
+local ELEMENT_GAP = math.floor(clamp(tonumber(noctalia.getConfig("element_gap")) or 0, 0, 64))
+local TRANSLATION_GAP = math.floor(clamp(tonumber(noctalia.getConfig("translation_gap")) or 0, 0, 64))
 
 -- The font ships with the plugin (Monocraft, SIL OFL 1.1). If loadFont fails,
 -- an installed system font with the same family name can still be used.
@@ -62,7 +65,6 @@ local INACTIVE_SCALE = clamp(INACTIVE_FONT_SIZE / FONT_SIZE, 0.1, 2)
 local PRIMARY_HEIGHT = math.max(FONT_SIZE + 6, math.floor(FONT_SIZE * 1.45 + 0.5))
 local ROMANIZATION_HEIGHT = if TRANSLATION_MODE == "below" and AI_ROMANIZATION then ROMANIZATION_FONT_SIZE + 4 else 0
 local TRANSLATION_HEIGHT = if TRANSLATION_MODE == "below" then TRANSLATION_FONT_SIZE + 4 else 0
-local ROW_GAP = 6
 local TEXT_WIDTH = math.max(1, WIDTH - 8)
 
 
@@ -98,6 +100,9 @@ local SETTINGS_SIGNATURE = table.concat({
   tostring(AI_ROMANIZATION),
   tostring(SHOW_ROMANIZATION),
   tostring(SHOW_TRANSLATION),
+  tostring(LYRIC_GAP),
+  tostring(ELEMENT_GAP),
+  tostring(TRANSLATION_GAP),
   tostring(FONT_FAMILY),
 }, "|")
 if noctalia.state.get("desktop_settings_signature") ~= SETTINGS_SIGNATURE then
@@ -109,6 +114,9 @@ if noctalia.state.get("desktop_settings_signature") ~= SETTINGS_SIGNATURE then
     "text_outline_color_override",
     "show_romanization_override",
     "show_translation_override",
+    "lyric_gap_override",
+    "element_gap_override",
+    "translation_gap_override",
   }) do
     if noctalia.state.get(key) ~= nil then
       noctalia.state.set(key, nil)
@@ -175,6 +183,9 @@ local lastPublishedOutlineColor = nil
 local lastPublishedActiveLine = nil
 local lastPublishedShowRomanization = nil
 local lastPublishedShowTranslation = nil
+local lastPublishedLyricGap = nil
+local lastPublishedElementGap = nil
+local lastPublishedTranslationGap = nil
 
 local OUTLINE_DIRECTIONS = {
   { -1, -1 },
@@ -419,6 +430,31 @@ local function refresh()
     noctalia.state.set("show_translation_effective", showTranslationEffective)
   end
 
+  local lyricGapOverride = noctalia.state.get("lyric_gap_override")
+  local lyricGap = if type(lyricGapOverride) == "number"
+    then math.floor(clamp(lyricGapOverride, 0, 64))
+    else LYRIC_GAP
+  local elementGapOverride = noctalia.state.get("element_gap_override")
+  local elementGap = if type(elementGapOverride) == "number"
+    then math.floor(clamp(elementGapOverride, 0, 64))
+    else ELEMENT_GAP
+  local translationGapOverride = noctalia.state.get("translation_gap_override")
+  local translationGap = if type(translationGapOverride) == "number"
+    then math.floor(clamp(translationGapOverride, 0, 64))
+    else TRANSLATION_GAP
+  if lastPublishedLyricGap ~= lyricGap then
+    lastPublishedLyricGap = lyricGap
+    noctalia.state.set("lyric_gap_effective", lyricGap)
+  end
+  if lastPublishedElementGap ~= elementGap then
+    lastPublishedElementGap = elementGap
+    noctalia.state.set("element_gap_effective", elementGap)
+  end
+  if lastPublishedTranslationGap ~= translationGap then
+    lastPublishedTranslationGap = translationGap
+    noctalia.state.set("translation_gap_effective", translationGap)
+  end
+
   local player = noctalia.mediaPlayer()
   local hasTrack = player ~= nil
     and player.status ~= "Stopped"
@@ -519,9 +555,23 @@ local function refresh()
   local translationRowHeight = if TRANSLATION_MODE == "below" and showTranslationEffective
     then TRANSLATION_HEIGHT
     else 0
-  local rowHeight = PRIMARY_HEIGHT + (if hasRomanization then ROMANIZATION_HEIGHT else 0) + translationRowHeight
-  local rowPitch = rowHeight + ROW_GAP
-  local viewportHeight = VISIBLE_LINES * rowHeight + (VISIBLE_LINES - 1) * ROW_GAP
+  local elementCount = 1
+  if hasRomanization then
+    elementCount += 1
+  end
+  if translationRowHeight > 0 then
+    elementCount += 1
+  end
+  local extraGap = math.max(0, elementCount - 1) * elementGap
+  if hasRomanization and translationRowHeight > 0 then
+    extraGap += translationGap
+  end
+  local rowHeight = PRIMARY_HEIGHT
+    + (if hasRomanization then ROMANIZATION_HEIGHT else 0)
+    + translationRowHeight
+    + extraGap
+  local rowPitch = rowHeight + lyricGap
+  local viewportHeight = VISIBLE_LINES * rowHeight + (VISIBLE_LINES - 1) * lyricGap
 
   for slot = 1, VISIBLE_LINES do
     local text = ""
@@ -569,19 +619,29 @@ local function refresh()
       tostring(rowHeight),
       tostring(showRomanizationEffective),
       tostring(showTranslationEffective),
+      tostring(elementGap),
+      tostring(translationGap),
     }, "\0")
     local cached = slotCache[slot]
     if cached == nil or cached.signature ~= signature then
       local cellChildren = {}
       if TRANSLATION_MODE == "below" then
         table.insert(cellChildren, makeLine(text, primaryColor, FONT_SIZE, PRIMARY_HEIGHT, activeScale))
-        if AI_ROMANIZATION and showRomanizationEffective and slotHasRomanization then
+        local hasSlotRomanization = AI_ROMANIZATION and showRomanizationEffective and slotHasRomanization
+        if hasSlotRomanization then
           table.insert(
             cellChildren,
             makeLine(romanization, ROMANIZATION_COLOR, ROMANIZATION_FONT_SIZE, ROMANIZATION_HEIGHT, 1)
           )
         end
         if showTranslationEffective then
+          if hasSlotRomanization and translationGap > 0 then
+            table.insert(cellChildren, ui.column({
+              key = "translation-gap",
+              width = WIDTH,
+              height = translationGap,
+            }))
+          end
           table.insert(
             cellChildren,
             makeLine(translation, TRANSLATION_COLOR, TRANSLATION_FONT_SIZE, TRANSLATION_HEIGHT, 1)
@@ -600,6 +660,7 @@ local function refresh()
           height = rowHeight,
           align = "center",
           justify = "center",
+          gap = elementGap,
         }, cellChildren),
       }
       slotCache[slot] = cached
@@ -622,13 +683,13 @@ local function refresh()
       key = "lines",
       width = WIDTH,
       align = "center",
-      gap = ROW_GAP,
+      gap = lyricGap,
       translateY = slideOffsetY,
     }, children),
   })
 
   local renderKey = string.format(
-    "%.3f|%.3f|%s|%d|%s|%d|%s|%d|%s|%s|%s|%s",
+    "%.3f|%.3f|%s|%d|%s|%d|%s|%d|%s|%s|%s|%d|%d|%d|%d|%s",
     presence,
     slideOffsetY,
     ready and "ready" or statusText,
@@ -640,6 +701,10 @@ local function refresh()
     outlineColorEffective,
     tostring(showRomanizationEffective),
     tostring(showTranslationEffective),
+    rowHeight,
+    lyricGap,
+    elementGap,
+    translationGap,
     table.concat(contentKey, "|")
   )
   if renderKey ~= lastRenderKey then
@@ -662,6 +727,33 @@ noctalia.state.watch("lyrics", function(value)
   onLyrics(value)
   refresh()
 end)
+
+-- React to control-panel changes instead of waiting for the next 250 ms poll.
+-- Throttled to 50 ms so a fast slider drag does not rebuild the whole lyric tree
+-- on every pointer event.
+local lastOverrideRefreshAt = 0
+local function onOverrideChanged(_value)
+  local nowMs = noctalia.nowMs()
+  if nowMs - lastOverrideRefreshAt < 50 then
+    return
+  end
+  lastOverrideRefreshAt = nowMs
+  refresh()
+end
+for _, key in ipairs({
+  "ui_visible",
+  "active_line_override",
+  "text_outline_override",
+  "text_outline_width_override",
+  "text_outline_color_override",
+  "show_romanization_override",
+  "show_translation_override",
+  "lyric_gap_override",
+  "element_gap_override",
+  "translation_gap_override",
+}) do
+  noctalia.state.watch(key, onOverrideChanged)
+end
 
 desktopWidget.setVisible(false)
 onLyrics(noctalia.state.get("lyrics"))
