@@ -36,7 +36,8 @@ local IN_FLIGHT_TIMEOUT_MS = 45000
 local loaded = false
 
 local function trimSlash(url)
-  return (string.gsub(url or "", "/+$", ""))
+  local trimmed = noctalia.string.trim(tostring(url or ""))
+  return (string.gsub(trimmed, "/+$", ""))
 end
 
 local DEFAULT_ROMANIZATION_LANGUAGES = {
@@ -73,9 +74,9 @@ local function romanizationLanguageList()
 end
 
 local function readConfig()
-  local language = tostring(noctalia.getConfig("translate_language") or "id")
+  local language = noctalia.string.trim(tostring(noctalia.getConfig("translate_language") or "id"))
   local baseUrl = trimSlash(noctalia.getConfig("ai_base_url") or "")
-  local model = tostring(noctalia.getConfig("ai_model") or "")
+  local model = noctalia.string.trim(tostring(noctalia.getConfig("ai_model") or ""))
   if language == "" then
     language = "id"
   end
@@ -535,6 +536,59 @@ local function storeJob(key, job, partial)
   })
 end
 
+local lastNotifyAt = 0
+local lastNotifyMessage = ""
+
+local function shortenMessage(value, limit)
+  local text = string.gsub(tostring(value or ""), "%s+", " ")
+  local maxLength = limit or 300
+  if #text > maxLength then
+    text = string.sub(text, 1, maxLength) .. "…"
+  end
+  return text
+end
+
+-- Surface translation failures to the user as a Noctalia notification (and
+-- keep the detailed reason in the log). Repeated identical notifications
+-- within 5 seconds are coalesced.
+local function notifyTranslationError(message)
+  local text = shortenMessage(message, 300)
+  local now = noctalia.nowMs()
+  if text == lastNotifyMessage and now - lastNotifyAt < 5000 then
+    return
+  end
+  lastNotifyAt = now
+  lastNotifyMessage = text
+  noctalia.notifyError(noctalia.tr("notify.title"), text)
+end
+
+local function responseErrorDetail(body, status)
+  if type(body) == "string" and body ~= "" then
+    local decoded = noctalia.json.decode(body)
+    if type(decoded) == "table" then
+      local errorValue = decoded.error
+      if type(errorValue) == "table" then
+        local message = errorValue.message or errorValue.code
+        if type(message) == "string" and message ~= "" then
+          return message
+        end
+      elseif type(errorValue) == "string" and errorValue ~= "" then
+        return errorValue
+      end
+      if type(decoded.message) == "string" and decoded.message ~= "" then
+        return decoded.message
+      end
+    end
+    if string.sub(body, 1, 1) ~= "<" then
+      local trimmed = noctalia.string.trim(body)
+      if trimmed ~= "" then
+        return trimmed
+      end
+    end
+  end
+  return "HTTP " .. tostring(status or "?")
+end
+
 local function logParseFailure(responseBody)
   local body = noctalia.json.decode(responseBody)
   local errorValue = type(body) == "table" and body.error or nil
@@ -545,9 +599,12 @@ local function logParseFailure(responseBody)
     message = errorValue
   end
   if type(message) == "string" and message ~= "" then
-    noctalia.log("desk-lrc: translation failed: " .. string.sub(message, 1, 240))
+    local short = string.sub(message, 1, 240)
+    noctalia.log("desk-lrc: translation failed: " .. short)
+    notifyTranslationError(noctalia.tr("notify.translation_failed", { message = short }))
   else
     noctalia.log("desk-lrc: translation response could not be parsed")
+    notifyTranslationError(noctalia.tr("notify.parse_failed"))
   end
 end
 
@@ -571,10 +628,16 @@ local function startHttp(key, cfg, texts, indices)
       inFlight[key] = nil
       jobs[key] = nil
       failedUntil[key] = noctalia.nowMs() + RETRY_MS
+      local detail = responseErrorDetail(response.body, response.status)
       if response.status == 429 then
         noctalia.log("desk-lrc: translation rate limited (HTTP 429)")
+        notifyTranslationError(noctalia.tr("notify.rate_limited", { message = detail }))
       else
         noctalia.log(`desk-lrc: translation request failed (status {response.status})`)
+        local display = if string.sub(detail, 1, 5) == "HTTP "
+          then detail
+          else `HTTP {response.status}: {detail}`
+        notifyTranslationError(noctalia.tr("notify.request_failed", { message = display }))
       end
       return
     end
@@ -711,6 +774,7 @@ local function finishResponse(key, parsedResponse)
     inFlight[key] = nil
     failedUntil[key] = noctalia.nowMs() + RETRY_MS
     noctalia.log("desk-lrc: translation request was rejected")
+    notifyTranslationError(noctalia.tr("notify.rejected"))
   end
 end
 
@@ -751,6 +815,7 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
       parsedResponses[key] = nil
       failedUntil[key] = now + RETRY_MS
       noctalia.log("desk-lrc: translation request timed out")
+      notifyTranslationError(noctalia.tr("notify.timeout"))
       return nil, "error", key, nil
     end
     return nil, "loading", key, nil
@@ -787,6 +852,7 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
     inFlight[key] = nil
     failedUntil[key] = now + RETRY_MS
     noctalia.log("desk-lrc: translation request was rejected")
+    notifyTranslationError(noctalia.tr("notify.rejected"))
     return nil, "error", key, nil
   end
   return nil, "loading", key, nil
@@ -827,6 +893,7 @@ function M.pump()
       jobs[key] = nil
       failedUntil[key] = noctalia.nowMs() + RETRY_MS
       noctalia.log("desk-lrc: translation processing failed: " .. tostring(err))
+      notifyTranslationError(noctalia.tr("notify.processing_failed", { message = tostring(err) }))
     end
     return next(pendingResponses) ~= nil
   end
@@ -844,6 +911,7 @@ function M.finish()
       jobs[key] = nil
       failedUntil[key] = noctalia.nowMs() + RETRY_MS
       noctalia.log("desk-lrc: translation processing failed: " .. tostring(err))
+      notifyTranslationError(noctalia.tr("notify.processing_failed", { message = tostring(err) }))
     end
     return next(parsedResponses) ~= nil
   end
@@ -861,6 +929,7 @@ function M.flush()
   if not ok then
     cacheDirty = true
     noctalia.log("desk-lrc: failed to save translations: " .. tostring(err))
+    notifyTranslationError(noctalia.tr("notify.save_failed", { message = tostring(err) }))
   end
 end
 

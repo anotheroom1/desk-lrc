@@ -54,6 +54,17 @@
       "ready": "Lyrics ready"
     }
   },
+  "notify": {
+    "parse_failed": "Translation response could not be parsed",
+    "processing_failed": "Translation processing failed: {message}",
+    "rate_limited": "Translation rate limited (HTTP 429): {message}",
+    "rejected": "Translation request could not be started",
+    "request_failed": "Translation request failed: {message}",
+    "save_failed": "Could not save translations: {message}",
+    "timeout": "Translation request timed out",
+    "title": "Desk LRC",
+    "translation_failed": "Translation failed: {message}"
+  },
   "ipc": {
     "offset": "Lyrics offset {value}",
     "offset_usage": "Use offset +MS, offset -MS, offset MS or offset reset",

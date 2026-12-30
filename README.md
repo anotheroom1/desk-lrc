@@ -254,8 +254,9 @@ Direct Google AI Studio (API key from Google AI Studio):
 translate_language = "id"
 ai_base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 ai_api_key = "<your-google-ai-studio-key>"
-ai_model = "gemini-2.0-flash"
+ai_model = "gemini-3.5-flash-lite"
 ```
+Note: use Google's bare model id (no `google/` prefix). Model availability changes; check `https://generativelanguage.googleapis.com/v1beta/models?key=...` for models available to your key.
 The plugin appends `/chat/completions`, so the effective URL is
 `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`.
 
