@@ -127,6 +127,7 @@ end
 -- ── Layout ──────────────────────────────────────────────────────────────────
 
 local INACTIVE_SCALE = clamp(INACTIVE_FONT_SIZE / FONT_SIZE, 0.1, 2)
+local MAX_LINE_SCALE = math.max(1, INACTIVE_SCALE)
 -- Leave 1.5x the font size for every text row: font ascenders/descenders can
 -- exceed a bare fontSize+4 box and the viewport clip would cut the bottom off.
 local PRIMARY_HEIGHT = math.max(FONT_SIZE + 6, math.floor(FONT_SIZE * 1.5 + 0.5))
@@ -632,18 +633,19 @@ local function refresh()
             and translation ~= ""
           then translation
           else text
-        maxPrimaryLines = math.max(maxPrimaryLines, estimateLineCount(primaryText, FONT_SIZE, TEXT_WIDTH))
+        maxPrimaryLines =
+          math.max(maxPrimaryLines, estimateLineCount(primaryText, FONT_SIZE * MAX_LINE_SCALE, TEXT_WIDTH))
         if AI_ROMANIZATION and showRomanizationEffective and romanization ~= "" then
           hasRomanization = true
           maxRomanizationLines = math.max(
             maxRomanizationLines,
-            estimateLineCount(romanization, ROMANIZATION_FONT_SIZE, TEXT_WIDTH)
+            estimateLineCount(romanization, ROMANIZATION_FONT_SIZE * MAX_LINE_SCALE, TEXT_WIDTH)
           )
         end
         if TRANSLATION_MODE == "below" and showTranslationEffective then
           maxTranslationLines = math.max(
             maxTranslationLines,
-            estimateLineCount(translation, TRANSLATION_FONT_SIZE, TEXT_WIDTH)
+            estimateLineCount(translation, TRANSLATION_FONT_SIZE * MAX_LINE_SCALE, TEXT_WIDTH)
           )
         end
       end
@@ -746,7 +748,7 @@ local function refresh()
               ROMANIZATION_COLOR,
               ROMANIZATION_FONT_SIZE,
               romanizationRowHeight,
-              1,
+              activeScale,
               maxRomanizationLines
             )
           )
@@ -766,7 +768,7 @@ local function refresh()
               TRANSLATION_COLOR,
               TRANSLATION_FONT_SIZE,
               translationRowHeight,
-              1,
+              activeScale,
               maxTranslationLines
             )
           )

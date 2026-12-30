@@ -144,10 +144,10 @@ a search result) are sent through `control_request` / `search_request` /
 | `hide_when_loading` | `bool` | `true` | Hide while lyrics are being looked up. |
 | `hide_when_no_lyrics` | `bool` | `true` | Hide when no lyrics are found or the track is instrumental. |
 | `translation_mode` | `select` | `below` | `below` shows the translation under each line; `replace` shows the translation instead of the original when available. |
-| `translation_font_size` | `int` | `12` | Text size of translated lines shown below the original (6–96). |
+| `translation_font_size` | `int` | `12` | Text size of translated lines shown below the original (6–96); scales with the lyric line's active/inactive size. |
 | `translation_color` | `color` | `#a8a8a8` | Color of translated lines in `below` mode. |
 | `show_translation` | `bool` | `true` | Show the translated row; can also be toggled at runtime from the control panel. |
-| `romanization_font_size` | `int` | `12` | Text size of the romanization line (6–96). |
+| `romanization_font_size` | `int` | `12` | Text size of the romanization line (6–96); scales with the lyric line's active/inactive size. |
 | `romanization_color` | `color` | `#c0c0c0` | Color of the romanization line. |
 | `show_romanization` | `bool` | `true` | Show the romanization row; can also be toggled at runtime from the control panel. |
 
