@@ -1857,3 +1857,16 @@ end)
 noctalia.state.watch("lyric_select_request", function(_value)
   poll()
 end)
+
+-- Translation responses are parsed and saved in their own state-watch
+-- callbacks so each step gets a fresh 25 ms CPU budget.
+noctalia.state.watch("translate_work", function(_value)
+  local hasMore = translate.pump()
+  noctalia.state.set("translate_flush", tostring(noctalia.nowMs()))
+  if hasMore then
+    noctalia.state.set("translate_work", "more:" .. tostring(noctalia.nowMs()))
+  end
+end)
+noctalia.state.watch("translate_flush", function(_value)
+  translate.flush()
+end)
