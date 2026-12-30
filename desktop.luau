@@ -16,6 +16,70 @@ local function clamp(value, low, high)
   return math.max(low, math.min(high, value))
 end
 
+local function charWidthFactor(cp)
+  if cp == 32 then
+    return 0.32
+  end
+  if cp >= 0x2E80 or (cp >= 0xAC00 and cp <= 0xD7AF) then
+    return 1.0
+  end
+  if (cp >= 0x0370 and cp <= 0x06FF) or (cp >= 0x0900 and cp <= 0x0E7F) then
+    return 0.68
+  end
+  if cp >= 65 and cp <= 90 then
+    return 0.68
+  end
+  if cp >= 97 and cp <= 122 then
+    return 0.55
+  end
+  if cp >= 48 and cp <= 57 then
+    return 0.58
+  end
+  return 0.45
+end
+
+-- Estimate how many visual lines a label needs at the configured width.
+-- Only used to reserve enough row height; the actual wrapping is done by
+-- Noctalia's label (the lyric itself stays one logical line).
+local function estimateLineCount(text, fontSize, availableWidth)
+  if type(text) ~= "string" or text == "" then
+    return 1
+  end
+  local newlineCount = 0
+  for _ in string.gmatch(text, "\n") do
+    newlineCount += 1
+  end
+  local units = 0
+  local i = 1
+  local length = #text
+  while i <= length do
+    local byte = string.byte(text, i)
+    local cp = byte
+    local step = 1
+    if byte >= 0xF0 then
+      local b2 = string.byte(text, i + 1) or 0
+      local b3 = string.byte(text, i + 2) or 0
+      local b4 = string.byte(text, i + 3) or 0
+      cp = (byte - 0xF0) * 0x40000 + (b2 % 64) * 0x1000 + (b3 % 64) * 64 + (b4 % 64)
+      step = 4
+    elseif byte >= 0xE0 then
+      local b2 = string.byte(text, i + 1) or 0
+      local b3 = string.byte(text, i + 2) or 0
+      cp = (byte - 0xE0) * 0x1000 + (b2 % 64) * 64 + (b3 % 64)
+      step = 3
+    elseif byte >= 0xC0 then
+      local b2 = string.byte(text, i + 1) or 0
+      cp = (byte - 0xC0) * 64 + (b2 % 64)
+      step = 2
+    end
+    units += charWidthFactor(cp)
+    i += step
+  end
+  local available = math.max(1, (availableWidth or 1) - 8)
+  local lines = math.ceil((units * fontSize * 1.08) / available)
+  return math.max(1, lines + newlineCount)
+end
+
 -- ── Settings ────────────────────────────────────────────────────────────────
 
 local FONT_SIZE = math.floor(clamp(tonumber(noctalia.getConfig("font_size")) or 22, 8, 96))
@@ -46,6 +110,7 @@ local SHOW_TRANSLATION = noctalia.getConfig("show_translation") ~= false
 local LYRIC_GAP = math.floor(clamp(tonumber(noctalia.getConfig("lyric_gap")) or 6, 0, 64))
 local ELEMENT_GAP = math.floor(clamp(tonumber(noctalia.getConfig("element_gap")) or 0, 0, 64))
 local TRANSLATION_GAP = math.floor(clamp(tonumber(noctalia.getConfig("translation_gap")) or 0, 0, 64))
+local MAX_LINES = math.floor(clamp(tonumber(noctalia.getConfig("max_lines")) or 3, 1, 6))
 
 -- The font ships with the plugin (Monocraft, SIL OFL 1.1). If loadFont fails,
 -- an installed system font with the same family name can still be used.
@@ -62,9 +127,15 @@ end
 -- ── Layout ──────────────────────────────────────────────────────────────────
 
 local INACTIVE_SCALE = clamp(INACTIVE_FONT_SIZE / FONT_SIZE, 0.1, 2)
-local PRIMARY_HEIGHT = math.max(FONT_SIZE + 6, math.floor(FONT_SIZE * 1.45 + 0.5))
-local ROMANIZATION_HEIGHT = if TRANSLATION_MODE == "below" and AI_ROMANIZATION then ROMANIZATION_FONT_SIZE + 4 else 0
-local TRANSLATION_HEIGHT = if TRANSLATION_MODE == "below" then TRANSLATION_FONT_SIZE + 4 else 0
+-- Leave 1.5x the font size for every text row: font ascenders/descenders can
+-- exceed a bare fontSize+4 box and the viewport clip would cut the bottom off.
+local PRIMARY_HEIGHT = math.max(FONT_SIZE + 6, math.floor(FONT_SIZE * 1.5 + 0.5))
+local ROMANIZATION_HEIGHT = if TRANSLATION_MODE == "below" and AI_ROMANIZATION
+  then math.max(ROMANIZATION_FONT_SIZE + 4, math.floor(ROMANIZATION_FONT_SIZE * 1.5 + 0.5))
+  else 0
+local TRANSLATION_HEIGHT = if TRANSLATION_MODE == "below"
+  then math.max(TRANSLATION_FONT_SIZE + 4, math.floor(TRANSLATION_FONT_SIZE * 1.5 + 0.5))
+  else 0
 local TEXT_WIDTH = math.max(1, WIDTH - 8)
 
 
@@ -103,6 +174,7 @@ local SETTINGS_SIGNATURE = table.concat({
   tostring(LYRIC_GAP),
   tostring(ELEMENT_GAP),
   tostring(TRANSLATION_GAP),
+  tostring(MAX_LINES),
   tostring(FONT_FAMILY),
 }, "|")
 if noctalia.state.get("desktop_settings_signature") ~= SETTINGS_SIGNATURE then
@@ -540,20 +612,52 @@ local function refresh()
   local contentKey = {}
   local clampedPresence = clamp(presence, 0, 1)
 
-  -- Reserve the romanization row only when the current lyrics actually have a
-  -- romanization (the AI returns an empty string for languages outside the
-  -- configured romanization language list).
+  -- Estimate how many visual lines the visible window needs so long lyrics
+  -- wrap onto new rows instead of being clipped. This is purely visual: the
+  -- service and AI still see the original single lyric line.
+  local maxPrimaryLines = 1
+  local maxRomanizationLines = 1
+  local maxTranslationLines = 1
   local hasRomanization = false
-  if ready and AI_ROMANIZATION and showRomanizationEffective then
-    for _, line in ipairs(displayLines) do
-      if (line.romanization or "") ~= "" then
-        hasRomanization = true
-        break
+  if ready then
+    for slot = 1, VISIBLE_LINES do
+      local lineIndex = if plainMode then slot else base + slot - activeSlot
+      local line = displayLines[lineIndex]
+      if line ~= nil then
+        local text = line.text or ""
+        local translation = line.translation or ""
+        local romanization = line.romanization or ""
+        local primaryText = if TRANSLATION_MODE == "replace"
+            and showTranslationEffective
+            and translation ~= ""
+          then translation
+          else text
+        maxPrimaryLines = math.max(maxPrimaryLines, estimateLineCount(primaryText, FONT_SIZE, TEXT_WIDTH))
+        if AI_ROMANIZATION and showRomanizationEffective and romanization ~= "" then
+          hasRomanization = true
+          maxRomanizationLines = math.max(
+            maxRomanizationLines,
+            estimateLineCount(romanization, ROMANIZATION_FONT_SIZE, TEXT_WIDTH)
+          )
+        end
+        if TRANSLATION_MODE == "below" and showTranslationEffective then
+          maxTranslationLines = math.max(
+            maxTranslationLines,
+            estimateLineCount(translation, TRANSLATION_FONT_SIZE, TEXT_WIDTH)
+          )
+        end
       end
     end
+  elseif shouldShow then
+    maxPrimaryLines = estimateLineCount(statusText, FONT_SIZE, TEXT_WIDTH)
   end
+  maxPrimaryLines = math.min(MAX_LINES, maxPrimaryLines)
+  maxRomanizationLines = math.min(MAX_LINES, maxRomanizationLines)
+  maxTranslationLines = math.min(MAX_LINES, maxTranslationLines)
+  local primaryRowHeight = PRIMARY_HEIGHT * maxPrimaryLines
+  local romanizationRowHeight = ROMANIZATION_HEIGHT * maxRomanizationLines
   local translationRowHeight = if TRANSLATION_MODE == "below" and showTranslationEffective
-    then TRANSLATION_HEIGHT
+    then TRANSLATION_HEIGHT * maxTranslationLines
     else 0
   local elementCount = 1
   if hasRomanization then
@@ -566,8 +670,8 @@ local function refresh()
   if hasRomanization and translationRowHeight > 0 then
     extraGap += translationGap
   end
-  local rowHeight = PRIMARY_HEIGHT
-    + (if hasRomanization then ROMANIZATION_HEIGHT else 0)
+  local rowHeight = primaryRowHeight
+    + (if hasRomanization then romanizationRowHeight else 0)
     + translationRowHeight
     + extraGap
   local rowPitch = rowHeight + lyricGap
@@ -621,17 +725,30 @@ local function refresh()
       tostring(showTranslationEffective),
       tostring(elementGap),
       tostring(translationGap),
+      tostring(maxPrimaryLines),
+      tostring(maxRomanizationLines),
+      tostring(maxTranslationLines),
     }, "\0")
     local cached = slotCache[slot]
     if cached == nil or cached.signature ~= signature then
       local cellChildren = {}
       if TRANSLATION_MODE == "below" then
-        table.insert(cellChildren, makeLine(text, primaryColor, FONT_SIZE, PRIMARY_HEIGHT, activeScale))
+        table.insert(
+          cellChildren,
+          makeLine(text, primaryColor, FONT_SIZE, primaryRowHeight, activeScale, maxPrimaryLines)
+        )
         local hasSlotRomanization = AI_ROMANIZATION and showRomanizationEffective and slotHasRomanization
         if hasSlotRomanization then
           table.insert(
             cellChildren,
-            makeLine(romanization, ROMANIZATION_COLOR, ROMANIZATION_FONT_SIZE, ROMANIZATION_HEIGHT, 1)
+            makeLine(
+              romanization,
+              ROMANIZATION_COLOR,
+              ROMANIZATION_FONT_SIZE,
+              romanizationRowHeight,
+              1,
+              maxRomanizationLines
+            )
           )
         end
         if showTranslationEffective then
@@ -644,13 +761,26 @@ local function refresh()
           end
           table.insert(
             cellChildren,
-            makeLine(translation, TRANSLATION_COLOR, TRANSLATION_FONT_SIZE, TRANSLATION_HEIGHT, 1)
+            makeLine(
+              translation,
+              TRANSLATION_COLOR,
+              TRANSLATION_FONT_SIZE,
+              translationRowHeight,
+              1,
+              maxTranslationLines
+            )
           )
         end
       elseif showTranslationEffective and translation ~= "" then
-        table.insert(cellChildren, makeLine(translation, primaryColor, FONT_SIZE, PRIMARY_HEIGHT, activeScale))
+        table.insert(
+          cellChildren,
+          makeLine(translation, primaryColor, FONT_SIZE, primaryRowHeight, activeScale, maxPrimaryLines)
+        )
       else
-        table.insert(cellChildren, makeLine(text, primaryColor, FONT_SIZE, PRIMARY_HEIGHT, activeScale))
+        table.insert(
+          cellChildren,
+          makeLine(text, primaryColor, FONT_SIZE, primaryRowHeight, activeScale, maxPrimaryLines)
+        )
       end
       cached = {
         signature = signature,

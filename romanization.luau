@@ -57,15 +57,15 @@ end
 
 -- Returns "" when the line is Latin-script only or the romanization is just
 -- a copy of the original line; otherwise returns the trimmed romanization.
-function M.clean(original, romanization)
+function M.clean(original, romanization, knownNonLatin)
   if type(romanization) ~= "string" then
     return ""
   end
-  local trimmed = string.match(romanization, "^%s*(.-)%s*$") or romanization
+  local trimmed = noctalia.string.trim(romanization)
   if trimmed == "" then
     return ""
   end
-  if not M.hasNonLatinLetter(original) then
+  if knownNonLatin ~= true and not M.hasNonLatinLetter(original) then
     return ""
   end
   if original == trimmed then

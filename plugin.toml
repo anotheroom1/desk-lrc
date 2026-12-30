@@ -56,6 +56,13 @@ description_key = "settings.ai_prompt.description"
 default = ""
 
 [[setting]]
+key = "ai_reasoning_effort"
+type = "string"
+label_key = "settings.ai_reasoning_effort.label"
+description_key = "settings.ai_reasoning_effort.description"
+default = ""
+
+[[setting]]
 key = "ai_romanization"
 type = "bool"
 label_key = "settings.ai_romanization.label"
@@ -198,6 +205,15 @@ entry = "desktop.luau"
   default = 0
   min = 0
   max = 64
+
+  [[desktop_widget.setting]]
+  key = "max_lines"
+  type = "int"
+  label_key = "settings.max_lines.label"
+  description_key = "settings.max_lines.description"
+  default = 3
+  min = 1
+  max = 6
 
   [[desktop_widget.setting]]
   key = "active_line"
@@ -361,3 +377,5 @@ max_height = 720
 placement = "attached"
 position = "auto"
 open_near_click = true
+# Clicking outside the panel (including empty desktop) dismisses it.
+dismiss_on_outside_click = true

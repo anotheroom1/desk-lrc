@@ -23,9 +23,16 @@ local cache = {} -- cacheKey -> { savedAt, language, model, lines = { ... }, rom
 local cacheCount = 0
 local cacheDirty = false
 local inFlight = {} -- cacheKey -> true
-local pendingResponses = {} -- cacheKey -> { cfg, texts, body }
+local pendingResponses = {} -- cacheKey -> { cfg, texts, indices, body }
+local parsedResponses = {} -- cacheKey -> { pending, lines, romanizations }
 local failedUntil = {} -- cacheKey -> nowMs
 local workTick = 0
+local cacheVersion = 0
+local jobs = {} -- cacheKey -> in-progress translation merge job
+local inFlightAt = {} -- cacheKey -> nowMs when the current request/retry started
+local MAX_RETRY_REQUESTS = 12
+local RETRY_CHUNK_SIZE = 8
+local IN_FLIGHT_TIMEOUT_MS = 45000
 local loaded = false
 
 local function trimSlash(url)
@@ -94,6 +101,7 @@ local function readConfig()
     prompt = tostring(noctalia.getConfig("ai_prompt") or ""),
     romanize = noctalia.getConfig("ai_romanization") == true,
     romanizationLanguages = romanizationLanguageList(),
+    reasoningEffort = tostring(noctalia.getConfig("ai_reasoning_effort") or ""),
   }
 end
 
@@ -105,26 +113,36 @@ local function hashString(value)
   return tostring(hash)
 end
 
+local usabilityCache = setmetatable({}, { __mode = "k" })
+
 local function cachedRomanizationsUsable(record, texts, cfg)
   if not cfg.romanize then
     return true
   end
+  local memo = usabilityCache[record]
+  if memo ~= nil and memo.count == #texts then
+    return memo.usable
+  end
+  local usable = true
   if type(record.romanizations) ~= "table" or #record.romanizations ~= #texts then
-    return false
-  end
-  local anyRomanization = false
-  local anyNonLatin = false
-  for i = 1, #texts do
-    if (record.romanizations[i] or "") ~= "" then
-      anyRomanization = true
+    usable = false
+  else
+    local anyRomanization = false
+    local anyNonLatin = false
+    for i = 1, #texts do
+      if (record.romanizations[i] or "") ~= "" then
+        anyRomanization = true
+      end
+      if not anyNonLatin and romanization.hasNonLatinLetter(texts[i]) then
+        anyNonLatin = true
+      end
     end
-    if not anyNonLatin and romanization.hasNonLatinLetter(texts[i]) then
-      anyNonLatin = true
-    end
+    -- A cached record that has non-Latin lyrics but no romanization at all was
+    -- produced by an older/broken parse; ask the AI again on the next request.
+    usable = not (anyNonLatin and not anyRomanization)
   end
-  -- A cached record that has non-Latin lyrics but no romanization at all was
-  -- produced by an older/broken parse; ask the AI again on the next request.
-  return not (anyNonLatin and not anyRomanization)
+  usabilityCache[record] = { count = #texts, usable = usable }
+  return usable
 end
 
 local function cacheKeyFor(lyricKey, cfg)
@@ -139,6 +157,8 @@ local function cacheKeyFor(lyricKey, cfg)
     .. tostring(cfg.romanize)
     .. "\n"
     .. hashString(cfg.romanizationLanguages)
+    .. "\n"
+    .. cfg.reasoningEffort
 end
 
 local function load()
@@ -186,6 +206,7 @@ local function store(key, record)
     cacheCount += 1
   end
   cache[key] = record
+  cacheVersion += 1
   while cacheCount > MAX_ENTRIES do
     local oldestKey, oldest = nil, nil
     for candidateKey, candidate in pairs(cache) do
@@ -397,14 +418,17 @@ local function parseTranslations(responseBody, count, wantRomanize)
   end
 
   -- Slow path: tolerate markdown fences and surrounding prose.
-  local withoutFences = string.gsub(content, "```[%w_%-]*", "")
-  withoutFences = string.gsub(withoutFences, "```", "")
-  withoutFences = string.match(withoutFences, "^%s*(.-)%s*$") or withoutFences
-  if withoutFences ~= content then
-    parsed = noctalia.json.decode(withoutFences)
-    translations, romanizations = payloadFromParsed(parsed, count, wantRomanize)
-    if translations ~= nil then
-      return translations, romanizations, false
+  local withoutFences = content
+  if string.find(content, "```", 1, true) ~= nil then
+    withoutFences = string.gsub(content, "```[%w_%-]*", "")
+    withoutFences = string.gsub(withoutFences, "```", "")
+    withoutFences = noctalia.string.trim(withoutFences)
+    if withoutFences ~= content then
+      parsed = noctalia.json.decode(withoutFences)
+      translations, romanizations = payloadFromParsed(parsed, count, wantRomanize)
+      if translations ~= nil then
+        return translations, romanizations, false
+      end
     end
   end
 
@@ -418,97 +442,7 @@ local function parseTranslations(responseBody, count, wantRomanize)
   return nil, nil, false
 end
 
--- Parse and store a completed HTTP response. Runs from the service poll loop
--- (see M.pump) rather than inside the async HTTP callback so decoding the AI
--- response has its own full CPU budget.
-local function processResponse(key, cfg, texts, responseBody)
-  local lines, romanizations, salvaged = parseTranslations(responseBody, #texts, cfg.romanize)
-  if lines == nil then
-    failedUntil[key] = noctalia.nowMs() + RETRY_MS
-    local body = noctalia.json.decode(responseBody)
-    local errorValue = type(body) == "table" and body.error or nil
-    local message = nil
-    if type(errorValue) == "table" then
-      message = errorValue.message or errorValue.code
-    elseif type(errorValue) == "string" then
-      message = errorValue
-    end
-    if type(message) == "string" and message ~= "" then
-      noctalia.log("desk-lrc: translation failed: " .. string.sub(message, 1, 240))
-    else
-      noctalia.log("desk-lrc: translation response could not be parsed")
-    end
-    return
-  end
-  if cfg.romanize then
-    if romanizations == nil then
-      -- Preserve the original text (no romanization row) instead of retrying
-      -- the same response forever.
-      romanizations = table.create(#texts)
-      for i = 1, #texts do
-        romanizations[i] = ""
-      end
-    end
-    -- Drop romanizations for Latin-script lines and echoed duplicates even if
-    -- the model ignored the language restriction in the prompt.
-    for i = 1, #texts do
-      romanizations[i] = romanization.clean(texts[i], romanizations[i])
-    end
-  end
-  failedUntil[key] = nil
-  store(key, {
-    savedAt = noctalia.nowMs(),
-    language = cfg.language,
-    model = cfg.model,
-    lines = lines,
-    romanizations = romanizations,
-    partial = salvaged,
-  })
-  if salvaged then
-    noctalia.log(`desk-lrc: translation response was truncated; kept {#texts} lines`)
-  else
-    noctalia.log(`desk-lrc: translated {#texts} lines to {cfg.language}`)
-  end
-end
-
--- ── Public API ─────────────────────────────────────────────────────────────
-
--- Returns (translations or nil, status, cacheKey, romanizations or nil).
--- status: "idle" | "offline" | "loading" | "error" | "ready"
--- Cached translations are returned even when allowRequest is false; only
--- allowRequest = true starts a new HTTP request to the AI endpoint.
-function M.prepare(lyricKey, texts, offline, allowRequest)
-  load()
-  local cfg = readConfig()
-  if type(lyricKey) ~= "string" or lyricKey == "" or type(texts) ~= "table" or #texts == 0 or #texts > MAX_LINES then
-    return nil, "idle", "", nil
-  end
-
-  local key = cacheKeyFor(lyricKey, cfg)
-  local record = cache[key]
-  if record ~= nil
-    and type(record.lines) == "table"
-    and #record.lines == #texts
-    and cachedRomanizationsUsable(record, texts, cfg)
-    and not (allowRequest == true and record.partial == true)
-  then
-    return record.lines, "ready", key, record.romanizations
-  end
-  if offline then
-    return nil, "offline", key, nil
-  end
-
-  local now = noctalia.nowMs()
-  if inFlight[key] then
-    return nil, "loading", key, nil
-  end
-  if failedUntil[key] ~= nil and now < failedUntil[key] then
-    return nil, "error", key, nil
-  end
-  if allowRequest ~= true then
-    return nil, "idle", key, nil
-  end
-
+local function buildRequestBody(cfg, texts)
   local formatInstruction
   if cfg.romanize then
     formatInstruction = ' Return ONLY a JSON object with keys "translations" and "romanizations"; each value must be an array of strings with exactly '
@@ -543,26 +477,91 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
     }, " ") .. formatInstruction
   end
 
-  local requestBody = noctalia.json.encode({
+  local payload = {
     model = cfg.model,
     messages = {
       { role = "system", content = prompt },
       { role = "user", content = noctalia.json.encode(texts) },
     },
     temperature = 0.2,
-  })
-  if requestBody == nil then
-    failedUntil[key] = now + RETRY_MS
-    return nil, "error", key, nil
+  }
+  local effort = cfg.reasoningEffort
+  if effort == "" and string.find(string.lower(cfg.model), "gpt-oss", 1, true) ~= nil then
+    effort = "low"
   end
+  if effort ~= "" then
+    payload.reasoning_effort = effort
+  end
+  return noctalia.json.encode(payload)
+end
 
+local function lyricNeeds(job, index)
+  local original = job.texts[index]
+  local needsTranslation = original ~= "" and (job.translations[index] or "") == ""
+  local needsRomanization = job.cfg.romanize
+    and job.nonLatin[index] == true
+    and (job.romanizations[index] or "") == ""
+  return needsTranslation or needsRomanization
+end
+
+local function missingIndices(job)
+  local missing = {}
+  for i = 1, #job.texts do
+    if lyricNeeds(job, i) then
+      table.insert(missing, i)
+    end
+  end
+  return missing
+end
+
+local function retryableIndices(job)
+  local retryable = {}
+  for _, index in ipairs(missingIndices(job)) do
+    if not job.givenUp[index] then
+      table.insert(retryable, index)
+    end
+  end
+  return retryable
+end
+
+local function storeJob(key, job, partial)
+  store(key, {
+    savedAt = noctalia.nowMs(),
+    language = job.cfg.language,
+    model = job.cfg.model,
+    lines = job.translations,
+    romanizations = job.romanizations,
+    partial = partial,
+  })
+end
+
+local function logParseFailure(responseBody)
+  local body = noctalia.json.decode(responseBody)
+  local errorValue = type(body) == "table" and body.error or nil
+  local message = nil
+  if type(errorValue) == "table" then
+    message = errorValue.message or errorValue.code
+  elseif type(errorValue) == "string" then
+    message = errorValue
+  end
+  if type(message) == "string" and message ~= "" then
+    noctalia.log("desk-lrc: translation failed: " .. string.sub(message, 1, 240))
+  else
+    noctalia.log("desk-lrc: translation response could not be parsed")
+  end
+end
+
+local function startHttp(key, cfg, texts, indices)
+  local requestBody = buildRequestBody(cfg, texts)
+  if requestBody == nil then
+    return false
+  end
   local headers = { "Content-Type: application/json" }
   if cfg.apiKey ~= "" then
     table.insert(headers, "Authorization: Bearer " .. cfg.apiKey)
   end
-
-  inFlight[key] = true
-  local accepted = noctalia.http({
+  inFlightAt[key] = noctalia.nowMs()
+  return noctalia.http({
     url = cfg.baseUrl .. "/chat/completions",
     method = "POST",
     body = requestBody,
@@ -570,6 +569,7 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
   }, function(response)
     if not response.ok or response.status ~= 200 then
       inFlight[key] = nil
+      jobs[key] = nil
       failedUntil[key] = noctalia.nowMs() + RETRY_MS
       if response.status == 429 then
         noctalia.log("desk-lrc: translation rate limited (HTTP 429)")
@@ -579,14 +579,211 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
       return
     end
     -- Keep inFlight[key] set until M.pump parses and stores the response.
-    pendingResponses[key] = { cfg = cfg, texts = texts, body = response.body }
+    pendingResponses[key] = { cfg = cfg, texts = texts, indices = indices, body = response.body }
     -- Wake the service's translate_work watcher so parsing runs in its own
     -- callback with a full CPU budget.
     workTick += 1
     noctalia.state.set("translate_work", workTick)
   end)
+end
 
+-- Stage 1: decode the AI response. The merge/store/retry work runs in a
+-- separate state-watch callback (M.finish) so each stage gets its own 25 ms CPU
+-- budget.
+local function processResponse(key, pending)
+  local lines, romanizations = parseTranslations(pending.body, #pending.texts, pending.cfg.romanize)
+  if lines == nil then
+    failedUntil[key] = noctalia.nowMs() + RETRY_MS
+    jobs[key] = nil
+    inFlight[key] = nil
+    logParseFailure(pending.body)
+    return
+  end
+  parsedResponses[key] = {
+    pending = pending,
+    lines = lines,
+    romanizations = romanizations,
+  }
+  workTick += 1
+  noctalia.state.set("translate_finish", workTick)
+end
+
+-- Stage 2: merge the parsed lines into the job and, when the AI cut the
+-- response short (content filter, token limit, ...), request the missing lines
+-- in smaller chunks.
+local function finishResponse(key, parsedResponse)
+  local pending = parsedResponse.pending
+  local lines = parsedResponse.lines
+  local romanizations = parsedResponse.romanizations
+  local cfg = pending.cfg
+  local texts = pending.texts
+  local indices = pending.indices
+  local job = jobs[key]
+  if job == nil then
+    job = {
+      cfg = cfg,
+      texts = texts,
+      translations = {},
+      romanizations = {},
+      nonLatin = {},
+      chunkSize = RETRY_CHUNK_SIZE,
+      retries = 0,
+      givenUp = {},
+    }
+    for i = 1, #texts do
+      job.translations[i] = ""
+      job.romanizations[i] = ""
+      job.nonLatin[i] = romanization.hasNonLatinLetter(texts[i])
+    end
+    jobs[key] = job
+  end
+
+  local missingBefore = #missingIndices(job)
+
+  for i = 1, #texts do
+    local absolute = if indices == nil then i else indices[i]
+    local value = if cfg.romanize and romanizations ~= nil then (romanizations[i] or "") else ""
+    if cfg.romanize then
+      value = romanization.clean(texts[i], value, job.nonLatin[absolute] == true)
+    end
+    if indices == nil then
+      job.translations[i] = lines[i] or ""
+      job.romanizations[i] = value
+    else
+      if job.translations[absolute] == "" and (lines[i] or "") ~= "" then
+        job.translations[absolute] = lines[i]
+      end
+      if job.romanizations[absolute] == "" and value ~= "" then
+        job.romanizations[absolute] = value
+      end
+    end
+  end
+
+  local missing = missingIndices(job)
+  if #missing == 0 then
+    storeJob(key, job, false)
+    jobs[key] = nil
+    inFlight[key] = nil
+    failedUntil[key] = nil
+    noctalia.log(`desk-lrc: translated {#job.texts} lines to {cfg.language}`)
+    return
+  end
+
+  storeJob(key, job, true)
+
+  local progress = true
+  if indices ~= nil then
+    progress = #missing < missingBefore
+    if not progress then
+      if #indices > 1 then
+        job.chunkSize = math.max(1, math.floor(#indices / 2))
+      else
+        job.givenUp[indices[1]] = true
+      end
+    else
+      job.chunkSize = math.min(RETRY_CHUNK_SIZE, math.max(job.chunkSize, 4))
+    end
+  end
+
+  local retryable = retryableIndices(job)
+  if #retryable == 0 or job.retries >= MAX_RETRY_REQUESTS then
+    jobs[key] = nil
+    inFlight[key] = nil
+    failedUntil[key] = nil
+    noctalia.log(`desk-lrc: translation incomplete; {#missing} lines missing`)
+    return
+  end
+
+  local nextIndices = {}
+  local nextTexts = {}
+  for _, index in ipairs(retryable) do
+    if #nextIndices >= job.chunkSize then
+      break
+    end
+    table.insert(nextIndices, index)
+    table.insert(nextTexts, job.texts[index])
+  end
+
+  job.retries += 1
+  local accepted = startHttp(key, cfg, nextTexts, nextIndices)
   if not accepted then
+    jobs[key] = nil
+    inFlight[key] = nil
+    failedUntil[key] = noctalia.nowMs() + RETRY_MS
+    noctalia.log("desk-lrc: translation request was rejected")
+  end
+end
+
+-- ── Public API ─────────────────────────────────────────────────────────────
+
+-- Returns (translations or nil, status, cacheKey, romanizations or nil).
+-- status: "idle" | "offline" | "loading" | "error" | "ready"
+-- Cached translations are returned even when allowRequest is false; only
+-- allowRequest = true starts a new HTTP request to the AI endpoint.
+function M.prepare(lyricKey, texts, offline, allowRequest)
+  load()
+  local cfg = readConfig()
+  if type(lyricKey) ~= "string" or lyricKey == "" or type(texts) ~= "table" or #texts == 0 or #texts > MAX_LINES then
+    return nil, "idle", "", nil
+  end
+
+  local key = cacheKeyFor(lyricKey, cfg)
+  local record = cache[key]
+  if record ~= nil
+    and type(record.lines) == "table"
+    and #record.lines == #texts
+    and cachedRomanizationsUsable(record, texts, cfg)
+    and not (allowRequest == true and record.partial == true)
+  then
+    return record.lines, "ready", key .. "#" .. tostring(cacheVersion), record.romanizations
+  end
+  if offline then
+    return nil, "offline", key, nil
+  end
+
+  local now = noctalia.nowMs()
+  if inFlight[key] then
+    if now - (inFlightAt[key] or now) > IN_FLIGHT_TIMEOUT_MS then
+      inFlight[key] = nil
+      inFlightAt[key] = nil
+      jobs[key] = nil
+      pendingResponses[key] = nil
+      parsedResponses[key] = nil
+      failedUntil[key] = now + RETRY_MS
+      noctalia.log("desk-lrc: translation request timed out")
+      return nil, "error", key, nil
+    end
+    return nil, "loading", key, nil
+  end
+  if failedUntil[key] ~= nil and now < failedUntil[key] then
+    return nil, "error", key, nil
+  end
+  if allowRequest ~= true then
+    return nil, "idle", key, nil
+  end
+
+  local job = {
+    cfg = cfg,
+    texts = texts,
+    translations = {},
+    romanizations = {},
+    nonLatin = {},
+    chunkSize = RETRY_CHUNK_SIZE,
+    retries = 0,
+    givenUp = {},
+  }
+  for i = 1, #texts do
+    job.translations[i] = ""
+    job.romanizations[i] = ""
+    job.nonLatin[i] = romanization.hasNonLatinLetter(texts[i])
+  end
+  jobs[key] = job
+  inFlight[key] = true
+  inFlightAt[key] = now
+
+  local accepted = startHttp(key, cfg, texts, nil)
+  if not accepted then
+    jobs[key] = nil
     inFlight[key] = nil
     failedUntil[key] = now + RETRY_MS
     noctalia.log("desk-lrc: translation request was rejected")
@@ -614,6 +811,7 @@ function M.invalidate(lyricKey, texts)
     cacheCount = math.max(0, cacheCount - 1)
     cacheDirty = true
   end
+  jobs[key] = nil
   failedUntil[key] = nil
 end
 
@@ -622,9 +820,32 @@ end
 function M.pump()
   for key, pending in pairs(pendingResponses) do
     pendingResponses[key] = nil
-    inFlight[key] = nil
-    processResponse(key, pending.cfg, pending.texts, pending.body)
+    local ok, err = pcall(processResponse, key, pending)
+    if not ok then
+      inFlight[key] = nil
+      inFlightAt[key] = nil
+      jobs[key] = nil
+      failedUntil[key] = noctalia.nowMs() + RETRY_MS
+      noctalia.log("desk-lrc: translation processing failed: " .. tostring(err))
+    end
     return next(pendingResponses) ~= nil
+  end
+  return false
+end
+
+-- Merge at most one parsed response per call (stage 2, own CPU budget).
+function M.finish()
+  for key, parsedResponse in pairs(parsedResponses) do
+    parsedResponses[key] = nil
+    local ok, err = pcall(finishResponse, key, parsedResponse)
+    if not ok then
+      inFlight[key] = nil
+      inFlightAt[key] = nil
+      jobs[key] = nil
+      failedUntil[key] = noctalia.nowMs() + RETRY_MS
+      noctalia.log("desk-lrc: translation processing failed: " .. tostring(err))
+    end
+    return next(parsedResponses) ~= nil
   end
   return false
 end
@@ -636,7 +857,11 @@ function M.flush()
     return
   end
   cacheDirty = false
-  save()
+  local ok, err = pcall(save)
+  if not ok then
+    cacheDirty = true
+    noctalia.log("desk-lrc: failed to save translations: " .. tostring(err))
+  end
 end
 
 return M

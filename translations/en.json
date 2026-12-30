@@ -75,12 +75,16 @@
       "label": "AI API Key"
     },
     "ai_base_url": {
-      "description": "Base URL of an OpenAI-compatible API, without /chat/completions (for example https://api.openai.com/v1 or http://localhost:11434/v1).",
+      "description": "Base URL of an OpenAI-compatible API, without /chat/completions (for example https://api.openai.com/v1, https://generativelanguage.googleapis.com/v1beta/openai, or http://localhost:11434/v1).",
       "label": "AI Base URL"
     },
     "ai_prompt": {
       "description": "Optional custom system prompt for translation. Placeholders: {language}, {count}. Leave empty for the built-in prompt. The JSON output instruction is always appended.",
       "label": "AI Prompt"
+    },
+    "ai_reasoning_effort": {
+      "description": "Optional reasoning effort for reasoning models: low, medium or high. Empty = automatic (low for gpt-oss models, omitted for other models).",
+      "label": "AI Reasoning Effort"
     },
     "ai_romanization": {
       "description": "Ask the AI to also romanize lyric lines in the configured romanization languages and show them between the original and translation",
@@ -105,6 +109,10 @@
     "translation_gap": {
       "description": "Extra spacing between the romanization row and the translation row in pixels",
       "label": "Romanization–Translation Spacing"
+    },
+    "max_lines": {
+      "description": "Maximum visual lines per lyric element before wrapping stops (1–6). Wrapping is visual only; the lyric stays one logical line for the AI.",
+      "label": "Max Lines (Wrap)"
     },
     "show_romanization": {
       "description": "Show the romanization line between the original and translation",

@@ -1688,6 +1688,7 @@ local function processSelectRequest(player)
 end
 
 local function poll()
+  translate.flush()
   local now = noctalia.nowMs()
   local player = nil
   if noctalia.mediaPlayer ~= nil then
@@ -1862,9 +1863,15 @@ end)
 -- callbacks so each step gets a fresh 25 ms CPU budget.
 noctalia.state.watch("translate_work", function(_value)
   local hasMore = translate.pump()
-  noctalia.state.set("translate_flush", tostring(noctalia.nowMs()))
   if hasMore then
     noctalia.state.set("translate_work", "more:" .. tostring(noctalia.nowMs()))
+  end
+end)
+noctalia.state.watch("translate_finish", function(_value)
+  local hasMore = translate.finish()
+  noctalia.state.set("translate_flush", tostring(noctalia.nowMs()))
+  if hasMore then
+    noctalia.state.set("translate_finish", "more:" .. tostring(noctalia.nowMs()))
   end
 end)
 noctalia.state.watch("translate_flush", function(_value)

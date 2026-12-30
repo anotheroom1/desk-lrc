@@ -84,6 +84,10 @@ opened directly:
 noctalia msg panel-toggle anotheroom/desk-lrc:panel
 ```
 
+The panel uses `dismiss_on_outside_click = true` (the default) so clicking empty
+desktop or outside the panel closes it. Escape and the Close button also dismiss
+it.
+
 The control panel shows the current track, lyric and translation status, and
 provides runtime controls without editing Noctalia's settings file:
 
@@ -126,6 +130,7 @@ a search result) are sent through `control_request` / `search_request` /
 | `lyric_gap` | `int` | `6` | Vertical spacing between lyric lines in pixels (0–64). |
 | `element_gap` | `int` | `0` | Vertical spacing between elements inside one lyric (original, romanization, translation) in pixels (0–64). |
 | `translation_gap` | `int` | `0` | Extra spacing between the romanization row and the translation row in pixels (0–64). |
+| `max_lines` | `int` | `3` | Maximum visual lines per lyric element (1–6). Lines wrap when they exceed `width`; wrapping is visual only and the service/AI still receives the original single lyric line. |
 | `active_line` | `int` | `2` | Which visible row (1-based) shows the active lyric line (1–15, clamped to `visible_lines`). |
 | `active_color` | `color` | `#ffffff` | Color of the active line. |
 | `inactive_color` | `color` | `#d5d5d5` | Color of the surrounding lines (matches `Qt.darker("#ffffff", 1.2)`). |
@@ -200,14 +205,25 @@ Plugin-level settings (Settings → Plugins → gear on **Desk LRC**):
 | `ai_api_key` | `string` (secret) | empty | Bearer token. Leave empty for local endpoints that do not require one. |
 | `ai_model` | `string` | `gpt-4o-mini` | Model name sent to the endpoint. |
 | `ai_prompt` | `string` | empty | Optional custom system prompt. Placeholders: `{language}`, `{count}`. Empty uses the built-in prompt. The required JSON output instruction is always appended. |
+| `ai_reasoning_effort` | `string` | empty | Optional `reasoning_effort` sent to reasoning models (`low`, `medium`, `high`). Empty means automatic: `low` for model names containing `gpt-oss`, omitted otherwise. |
 | `ai_romanization` | `bool` | `true` | Ask the AI to also romanize lines in the configured romanization languages in the same request and show them between original and translation. |
 | `romanization_languages` | `string_list` | Japanese, Korean, Chinese, Arabic, Hindi, Punjabi, Thai, Russian, Ukrainian, Serbian, Bulgarian, Belarusian, Kyrgyz, Macedonian | Languages that get romanization. Lines in other languages/scripts (including Latin-script lyrics) get no romanization and the extra row is not reserved when none of the lyrics has one. |
 
-Translations are cached per track, target language and model in
-`<pluginDataDir>/translations.json` (same directory as `cache.jsonl`). A failed
-request is retried after 30 seconds; changing any plugin setting resets that
-backoff. If the configured API fails, the widget keeps showing the original
-lyrics unchanged. The control panel can toggle translation and change the target
+Translations are cached per track, target language, model, prompt,
+romanization flag and romanization language list in
+`<pluginDataDir>/translations.json` (same directory as `cache.jsonl`). Each
+cache record holds the translated `lines` and `romanizations` arrays together.
+A failed request is retried after 30 seconds; changing any plugin setting resets
+that backoff. If the configured API fails, the widget keeps showing the original
+lyrics unchanged.
+
+If the AI response is truncated (for example `finish_reason = content_filter`
+or a long response), the parser keeps every complete line that arrived and then
+requests the missing lines automatically in smaller chunks (starting at 8 lines,
+halving on a chunk that makes no progress, up to 12 retry requests). The cache
+is updated after every chunk, so the widget shows the translation/romanization
+as it fills in. A line that keeps failing is skipped, and the record is marked
+`partial` so pressing **Translate** again will retry it. The control panel can toggle translation and change the target
 language at runtime without editing the settings file.
 
 Privacy: when enabled, the lyric text of the playing track (and the configured
@@ -226,6 +242,31 @@ to return an empty string for every line outside those languages (for example
 English or Indonesian lines get no romanization). The desktop widget only
 reserves the romanization row when at least one line in the current lyrics has
 one.
+
+### Google Gemini
+
+Gemini works through its OpenAI-compatible endpoint, so no extra plugin code
+is needed.
+
+Direct Google AI Studio (API key from Google AI Studio):
+```toml
+[plugin_settings."anotheroom/desk-lrc"]
+translate_language = "id"
+ai_base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+ai_api_key = "<your-google-ai-studio-key>"
+ai_model = "gemini-2.0-flash"
+```
+The plugin appends `/chat/completions`, so the effective URL is
+`https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`.
+
+Through OpenRouter:
+```toml
+[plugin_settings."anotheroom/desk-lrc"]
+translate_language = "id"
+ai_base_url = "https://openrouter.ai/api/v1"
+ai_api_key = "<your-openrouter-key>"
+ai_model = "google/gemini-2.0-flash-001"
+```
 
 Example with a local Ollama server:
 
