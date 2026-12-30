@@ -511,19 +511,29 @@ local function buildRequestBody(cfg, texts)
     formatInstruction = " Return ONLY a JSON array of strings with exactly " .. #texts .. " items."
   end
 
+  local translateInstruction = "Translate every non-empty line into "
+    .. cfg.language
+    .. ", including English or other Latin-script lines; never copy an English line unchanged unless it is a proper name or a meaningless vocalization. A short English line like \"Nope, too late\" must still be translated into "
+    .. cfg.language
+    .. ", not returned verbatim."
+
   local romanizeInstruction = if cfg.romanize
     then " Also romanize lyric lines into Latin script without translating them, but ONLY for these languages: "
       .. cfg.romanizationLanguages
-      .. ". For any other language or script (including Latin-script lyrics), put an empty string in the romanizations array."
+      .. ". Every line containing any character from those languages MUST have a non-empty romanization, even when the line also contains English or other Latin-script words: romanize the non-Latin part and keep the Latin part unchanged (for example, \"(Warning? Don't worry) 流されて\" keeps the English words and romanizes the Japanese). Return an empty string only when the line contains no characters from those languages."
     else ""
 
   local prompt
   if cfg.prompt ~= "" then
-    prompt = promptForRequest(cfg.prompt, cfg.language, #texts) .. romanizeInstruction .. formatInstruction
+    prompt = promptForRequest(cfg.prompt, cfg.language, #texts)
+      .. " "
+      .. translateInstruction
+      .. romanizeInstruction
+      .. formatInstruction
   else
     prompt = table.concat({
       "You translate song lyrics.",
-      "Translate every lyric line into " .. cfg.language .. ".",
+      translateInstruction,
       romanizeInstruction ~= "" and string.gsub(romanizeInstruction, "^ ", "") or "",
       "Keep the same number of lines and the same order; do not merge or split lines.",
       "Do not add explanations, notes, timestamps or speaker labels.",
@@ -548,9 +558,77 @@ local function buildRequestBody(cfg, texts)
   return noctalia.json.encode(payload)
 end
 
+local VOCALIZATIONS = {
+  ah = true,
+  ayy = true,
+  eh = true,
+  ha = true,
+  hee = true,
+  hey = true,
+  hmm = true,
+  ho = true,
+  huh = true,
+  la = true,
+  mm = true,
+  na = true,
+  oh = true,
+  ooh = true,
+  uh = true,
+  whoa = true,
+  woah = true,
+  woo = true,
+  yeah = true,
+  yay = true,
+}
+
+local function onlyVocalizations(text)
+  local hasWord = false
+  for word in string.gmatch(string.lower(text), "[%a]+") do
+    hasWord = true
+    if not VOCALIZATIONS[word] then
+      return false
+    end
+  end
+  return hasWord
+end
+
+local function hasTranslatableText(text)
+  return string.find(text, "%a") ~= nil or string.find(text, "[\128-\255]") ~= nil
+end
+
+local function translationIsMissing(original, translation)
+  if not hasTranslatableText(original) then
+    return false
+  end
+  if type(translation) ~= "string" or translation == "" then
+    return true
+  end
+  if #translation == #original and string.lower(translation) == string.lower(original) then
+    return not onlyVocalizations(original)
+  end
+  return false
+end
+
+local function recordHasMissing(record, texts, cfg)
+  if record == nil or type(record.lines) ~= "table" or #record.lines ~= #texts then
+    return true
+  end
+  local romanizations = type(record.romanizations) == "table" and record.romanizations or {}
+  for i = 1, #texts do
+    local original = texts[i] or ""
+    if translationIsMissing(original, record.lines[i] or "") then
+      return true
+    end
+    if cfg.romanize and (romanizations[i] or "") == "" and romanization.hasNonLatinLetter(original) then
+      return true
+    end
+  end
+  return false
+end
+
 local function lyricNeeds(job, index)
   local original = job.texts[index]
-  local needsTranslation = original ~= "" and (job.translations[index] or "") == ""
+  local needsTranslation = translationIsMissing(original, job.translations[index] or "")
   local needsRomanization = job.cfg.romanize
     and job.nonLatin[index] == true
     and (job.romanizations[index] or "") == ""
@@ -765,8 +843,13 @@ local function finishResponse(key, parsedResponse)
       job.translations[i] = lines[i] or ""
       job.romanizations[i] = value
     else
-      if job.translations[absolute] == "" and (lines[i] or "") ~= "" then
-        job.translations[absolute] = lines[i]
+      if
+        (job.translations[absolute] or "") == ""
+        or translationIsMissing(texts[i] or "", job.translations[absolute] or "")
+      then
+        if (lines[i] or "") ~= "" then
+          job.translations[absolute] = lines[i]
+        end
       end
       if job.romanizations[absolute] == "" and value ~= "" then
         job.romanizations[absolute] = value
@@ -838,10 +921,14 @@ function M.preload()
   load()
 end
 
-function M.warm()
+function M.warmHash()
   local cfg = readConfig()
   hashString(cfg.prompt)
   hashString(cfg.romanizationLanguages)
+end
+
+function M.warmPrompt()
+  local cfg = readConfig()
   if cfg.prompt ~= "" then
     promptBase(cfg.prompt, cfg.language)
   end
@@ -864,7 +951,7 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
     and type(record.lines) == "table"
     and #record.lines == #texts
     and cachedRomanizationsUsable(record, texts, cfg)
-    and not (allowRequest == true and record.partial == true)
+    and not (allowRequest == true and (record.partial == true or recordHasMissing(record, texts, cfg)))
   then
     return record.lines, "ready", key .. "#" .. tostring(cacheVersion), record.romanizations
   end
@@ -894,6 +981,14 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
     return nil, "idle", key, nil
   end
 
+  -- Reuse any cached translations when a partial record is being completed, so
+  -- a Translate/Re-translate request only asks the AI for the missing lines
+  -- (usually missing romanizations).
+  local seed = if record ~= nil
+      and type(record.lines) == "table"
+      and #record.lines == #texts
+    then record
+    else nil
   local job = {
     cfg = cfg,
     texts = texts,
@@ -905,15 +1000,37 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
     givenUp = {},
   }
   for i = 1, #texts do
-    job.translations[i] = ""
-    job.romanizations[i] = ""
+    job.translations[i] = if seed ~= nil then (seed.lines[i] or "") else ""
+    job.romanizations[i] = if seed ~= nil and type(seed.romanizations) == "table"
+      then (seed.romanizations[i] or "")
+      else ""
     job.nonLatin[i] = romanization.hasNonLatinLetter(texts[i])
   end
   jobs[key] = job
   inFlight[key] = true
   inFlightAt[key] = now
 
-  local accepted = startHttp(key, cfg, texts, nil)
+  local accepted = false
+  if seed == nil then
+    accepted = startHttp(key, cfg, texts, nil)
+  else
+    local missing = missingIndices(job)
+    if #missing == 0 then
+      jobs[key] = nil
+      inFlight[key] = nil
+      return job.translations, "ready", key .. "#" .. tostring(cacheVersion), job.romanizations
+    end
+    local nextIndices = {}
+    local nextTexts = {}
+    for _, index in ipairs(missing) do
+      if #nextIndices >= job.chunkSize then
+        break
+      end
+      table.insert(nextIndices, index)
+      table.insert(nextTexts, texts[index])
+    end
+    accepted = startHttp(key, cfg, nextTexts, nextIndices)
+  end
   if not accepted then
     jobs[key] = nil
     inFlight[key] = nil

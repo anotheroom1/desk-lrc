@@ -20,7 +20,7 @@ local function refresh()
   barWidget.render(ui.row({
     key = "bar",
     gap = 0,
-    paddingH = 10,
+    paddingH = 5,
     paddingV = 4,
     align = "center",
     justify = "center",

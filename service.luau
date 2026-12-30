@@ -1862,7 +1862,7 @@ end
 -- example on a hot reload). Spread it over the first few update ticks so each
 -- callback stays within budget.
 local INIT_TICK_MS = 16
-local INIT_LOAD_STEPS = 5
+local INIT_LOAD_STEPS = 6
 local DISK_LOAD_BATCH = 12
 local initStep = 0
 
@@ -1878,7 +1878,9 @@ local function runInitStep()
   elseif initStep == 3 then
     translate.preload()
   elseif initStep == 4 then
-    translate.warm()
+    translate.warmHash()
+  elseif initStep == 5 then
+    translate.warmPrompt()
   end
   initStep += 1
 end

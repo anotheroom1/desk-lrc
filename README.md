@@ -223,7 +223,10 @@ requests the missing lines automatically in smaller chunks (starting at 8 lines,
 halving on a chunk that makes no progress, up to 12 retry requests). The cache
 is updated after every chunk, so the widget shows the translation/romanization
 as it fills in. A line that keeps failing is skipped, and the record is marked
-`partial` so pressing **Translate** again will retry it. The control panel can toggle translation and change the target
+`partial` so pressing **Translate** again retries only the missing lines. A
+translation identical to the original line (other than short vocalizations
+like "ooh" or "la la") is treated as missing and retried, so English lines are
+translated too. The control panel can toggle translation and change the target
 language at runtime without editing the settings file.
 
 Privacy: when enabled, the lyric text of the playing track (and the configured
