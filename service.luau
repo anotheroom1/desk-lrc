@@ -243,18 +243,34 @@ local function diskExpired(record, now)
   return now - record.savedAt > lifetime
 end
 
-local function loadDisk()
-  local dir = noctalia.pluginDataDir()
-  if dir == nil then
-    return
+-- Incremental disk cache loader: each call processes a bounded number of lines
+-- so the service init steps stay far below the 25 ms callback budget.
+local diskLoad = nil
+
+local function loadDiskStep(limit)
+  if diskLoad == nil then
+    local dir = noctalia.pluginDataDir()
+    if dir == nil then
+      return true
+    end
+    diskPath = dir .. "/cache.jsonl"
+    local body = noctalia.readFile(diskPath)
+    if body == nil then
+      return true
+    end
+    diskLoad = { body = body, pos = 1, now = noctalia.nowMs(), limit = limit }
   end
-  diskPath = dir .. "/cache.jsonl"
-  local body = noctalia.readFile(diskPath)
-  if body == nil then
-    return
-  end
-  local now = noctalia.nowMs()
-  for _, line in ipairs(lrc.splitLines(body)) do
+  local state = diskLoad
+  local body = state.body
+  local length = #body
+  local processed = 0
+  while state.pos <= length and processed < state.limit do
+    local finish = string.find(body, "\n", state.pos, true)
+    local lineEnd = if finish then finish - 1 else length
+    local line = string.sub(body, state.pos, lineEnd)
+    if string.byte(line, -1) == 13 then
+      line = string.sub(line, 1, -2)
+    end
     local tab = string.find(line, "\t", 1, true)
     local meta = if tab then noctalia.json.decode(string.sub(line, 1, tab - 1)) else nil
     if
@@ -267,14 +283,21 @@ local function loadDisk()
       and type(meta.durationMs) == "number"
     then
       meta.result = string.sub(line, tab + 1)
-      if not diskExpired(meta, now) then
+      if not diskExpired(meta, state.now) then
         if disk[meta.key] == nil then
           diskCount += 1
         end
         disk[meta.key] = meta
       end
     end
+    processed += 1
+    state.pos = if finish == nil then length + 1 else finish + 1
   end
+  if state.pos > length then
+    diskLoad = nil
+    return true
+  end
+  return false
 end
 
 local function saveDisk()
@@ -529,6 +552,7 @@ local entryCount = 0
 local queue = {} -- keys of entries waiting for their next request
 local busy = false
 local processing = nil -- { entry, provider, thread }
+local backgroundTasks = {} -- time-sliced coroutines (e.g. selected NetEase lyrics parsing)
 local priorityCounter = 0
 local nextRequestAt = {} -- slot -> ms
 local backoffUntil = {} -- slot -> ms
@@ -1144,18 +1168,30 @@ end
 -- Keep the request slot occupied until parsing finishes; queued requests can then start on a fresh callback budget.
 local function processResponse()
   local task = processing
-  if task == nil then
+  if task ~= nil then
+    local ok, err = work.resume(task.thread)
+    if ok and coroutine.status(task.thread) ~= "dead" then
+      return
+    end
+    processing = nil
+    busy = false
+    if not ok then
+      markError(task.entry, task.provider, noctalia.nowMs(), tostring(err))
+      complete(task.entry, task.entry.best or lrc.newResult("error"))
+    end
     return
   end
-  local ok, err = work.resume(task.thread)
-  if ok and coroutine.status(task.thread) ~= "dead" then
+  local background = backgroundTasks[1]
+  if background == nil then
     return
   end
-  processing = nil
-  busy = false
+  local ok, err = work.resume(background.thread)
+  if ok and coroutine.status(background.thread) ~= "dead" then
+    return
+  end
+  table.remove(backgroundTasks, 1)
   if not ok then
-    markError(task.entry, task.provider, noctalia.nowMs(), tostring(err))
-    complete(task.entry, task.entry.best or lrc.newResult("error"))
+    noctalia.log("desk-lrc: background task failed: " .. tostring(err))
   end
 end
 
@@ -1324,22 +1360,46 @@ local lastSeen = nil -- { busName, positionMs, rate, playing, at }
 local published = nil
 local requestedTranslationKey = nil -- one-shot: only this publish may start an AI request
 
+-- The lyric result is immutable once parsed, so build its text list once and
+-- reuse it across polls instead of rebuilding it four times a second.
+local textsByResult = setmetatable({}, { __mode = "k" })
+
+local function textsForResult(result)
+  local texts = textsByResult[result]
+  if texts ~= nil then
+    return texts
+  end
+  local lines = result.lines
+  texts = table.create(#lines)
+  for i = 1, #lines do
+    texts[i] = lines[i].text or ""
+  end
+  textsByResult[result] = texts
+  return texts
+end
+
 local function linesForState(result, translations, romanizations)
   if result == nil or result.status ~= "ready" then
     return {}
   end
-  local lines = {}
-  for i, line in ipairs(result.lines) do
+  local resultLines = result.lines
+  local lines = table.create(#resultLines)
+  for i = 1, #resultLines do
+    local line = resultLines[i]
+    local romanization = ""
+    if romanizations ~= nil then
+      local raw = romanizations[i]
+      if type(raw) == "string" and raw ~= "" then
+        romanization = romanizationHelper.clean(line.text or "", raw)
+      end
+    end
     lines[i] = {
       timeMs = line.timeMs,
       endMs = line.endMs,
       text = line.text,
       words = line.words,
       translation = if translations ~= nil then (translations[i] or "") else "",
-      romanization = if romanizations ~= nil
-        then romanizationHelper.clean(line.text or "", romanizations[i] or "")
-        else ""
-      ,
+      romanization = romanization,
     }
   end
   return lines
@@ -1352,10 +1412,7 @@ local function publish(player, hasTrack)
   local translationStatus = "disabled"
   local translationKey = ""
   if result ~= nil and result.status == "ready" and #result.lines > 0 then
-    local texts = table.create(#result.lines)
-    for i, line in ipairs(result.lines) do
-      texts[i] = line.text or ""
-    end
+    local texts = textsForResult(result)
     -- Only a panel request (or Re-translate) may start an AI translation
     -- request; otherwise cached translations are still displayed.
     local allowRequest = requestedTranslationKey ~= nil and requestedTranslationKey == subject.requestKey
@@ -1404,7 +1461,10 @@ local function publish(player, hasTrack)
 end
 
 local warnedNoPlayerApi = false
-local lastControlRequestId = nil
+-- One-shot requests may still be in shared state after a hot reload; ignore the
+-- value that was already there so a reload does not replay an old action.
+local initialControlRequest = noctalia.state.get("control_request")
+local lastControlRequestId = if type(initialControlRequest) == "table" then initialControlRequest.id else nil
 
 -- Requests from the bar/control panel arrive through noctalia.state. The id
 -- makes each click a one-shot event so the 250 ms poll does not repeat it.
@@ -1454,10 +1514,12 @@ end
 
 -- ── Manual lyrics search ──────────────────────────────────────────────────
 
-local lastSearchRequestId = nil
+local initialSearchRequest = noctalia.state.get("search_request")
+local lastSearchRequestId = if type(initialSearchRequest) == "table" then initialSearchRequest.id else nil
 local searchGeneration = 0
 local searchPayloads = {} -- result id -> provider-specific payload
-local lastSelectRequestId = nil
+local initialSelectRequest = noctalia.state.get("lyric_select_request")
+local lastSelectRequestId = if type(initialSelectRequest) == "table" then initialSelectRequest.id else nil
 
 local function publishSearch(id, query, status, results)
   noctalia.state.set("lyrics_search", {
@@ -1676,12 +1738,23 @@ local function processSelectRequest(player)
       setManualResult(key, result)
     end
   elseif payload.source == "netease" then
+    local selectionKey = key
     noctalia.http({ url = providers.neteaseLyricUrl(payload.id), headers = { USER_AGENT } }, function(response)
       if response.ok == true and response.status == 200 then
-        local result = lrc.parseNetease(response.body)
-        if result.status == "ready" then
-          setManualResult(key, result)
-        end
+        -- NetEase word-timed (YRC) lyrics can be large; parse in a time-sliced
+        -- coroutine instead of inside this HTTP callback.
+        local thread = coroutine.create(function()
+          local result = lrc.parseNetease(response.body)
+          if result.status == "ready" then
+            setManualResult(selectionKey, result)
+          else
+            noctalia.log("desk-lrc: selected NetEase lyrics could not be parsed")
+          end
+        end)
+        table.insert(backgroundTasks, { thread = thread })
+        processResponse()
+      else
+        noctalia.log(`desk-lrc: NetEase lyric request failed (status {response.status})`)
       end
     end)
   end
@@ -1784,20 +1857,51 @@ local function poll()
   publish(player, hasTrack)
 end
 
-loadDisk()
-loadOffsets()
-loadManual()
-poll()
-noctalia.setUpdateInterval(POLL_MS)
+-- Loading the on-disk caches and translation data can take longer than
+-- Noctalia's 25 ms script-callback budget when done in the top-level chunk (for
+-- example on a hot reload). Spread it over the first few update ticks so each
+-- callback stays within budget.
+local INIT_TICK_MS = 16
+local INIT_LOAD_STEPS = 5
+local DISK_LOAD_BATCH = 12
+local initStep = 0
+
+local function runInitStep()
+  if initStep == 0 then
+    if not loadDiskStep(DISK_LOAD_BATCH) then
+      return
+    end
+  elseif initStep == 1 then
+    loadOffsets()
+  elseif initStep == 2 then
+    loadManual()
+  elseif initStep == 3 then
+    translate.preload()
+  elseif initStep == 4 then
+    translate.warm()
+  end
+  initStep += 1
+end
+
+noctalia.setUpdateInterval(INIT_TICK_MS)
 
 function update()
+  if initStep < INIT_LOAD_STEPS then
+    runInitStep()
+    if initStep == INIT_LOAD_STEPS then
+      noctalia.setUpdateInterval(POLL_MS)
+    end
+    return
+  end
   poll()
 end
 
 function onConfigChanged()
   offline = noctalia.getSetting("shell.offline_mode") == true
   translate.resetFailures()
-  poll()
+  if initStep >= INIT_LOAD_STEPS then
+    poll()
+  end
 end
 
 local function formatOffset(offsetMs)

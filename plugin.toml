@@ -366,6 +366,13 @@ entry = "desktop.luau"
 id = "bar"
 entry = "bar.luau"
 
+  # Handle left click on the outer gesture area so the whole button is clickable.
+  # Noctalia's inner click area for plugin widgets only covers the rendered content.
+  # panel-toggle is handled directly by the bar (no IPC round-trip) and keeps the
+  # panel anchored to the clicked widget.
+  [widget.actions]
+  left = "panel-toggle anotheroom/desk-lrc:panel"
+
 # ── Control panel opened from the bar widget ───────────────────────────────
 
 [[panel]]

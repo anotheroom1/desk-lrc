@@ -106,12 +106,67 @@ local function readConfig()
   }
 end
 
+-- The prompt can be several kilobytes and cacheKeyFor runs on every service poll
+-- (4 times a second). Hash each distinct prompt/language list once instead of
+-- rescanning it byte by byte each time.
+local hashCache = {}
+local hashCacheOrder = {}
+local HASH_CACHE_MAX = 16
+
 local function hashString(value)
+  local cached = hashCache[value]
+  if cached ~= nil then
+    return cached
+  end
   local hash = 5381
   for i = 1, #value do
     hash = (hash * 33 + string.byte(value, i)) % 2147483647
   end
-  return tostring(hash)
+  local result = tostring(hash)
+  if #hashCacheOrder >= HASH_CACHE_MAX then
+    table.clear(hashCache)
+    table.clear(hashCacheOrder)
+  end
+  hashCache[value] = result
+  table.insert(hashCacheOrder, value)
+  return result
+end
+
+-- Cache the prompt with {language}/{count} substituted. Build request bodies
+-- only when an HTTP request starts, but retries can rebuild the same prompt
+-- repeatedly; keep the last rendered variants to avoid rescanning the template.
+local promptCache = { raw = nil, language = nil, base = nil, count = nil, full = nil }
+
+local function promptBase(raw, language)
+  if promptCache.raw == raw and promptCache.language == language and promptCache.base ~= nil then
+    return promptCache.base
+  end
+  local base = raw
+  if string.find(raw, "{language}", 1, true) ~= nil then
+    base = string.gsub(raw, "{language}", function()
+      return language
+    end)
+  end
+  promptCache.raw = raw
+  promptCache.language = language
+  promptCache.base = base
+  promptCache.count = nil
+  promptCache.full = nil
+  return base
+end
+
+local function promptForRequest(raw, language, count)
+  local base = promptBase(raw, language)
+  if promptCache.count == count and promptCache.full ~= nil then
+    return promptCache.full
+  end
+  local full = base
+  if string.find(full, "{count}", 1, true) ~= nil then
+    full = string.gsub(full, "{count}", tostring(count))
+  end
+  promptCache.count = count
+  promptCache.full = full
+  return full
 end
 
 local usabilityCache = setmetatable({}, { __mode = "k" })
@@ -166,18 +221,20 @@ local function load()
   if loaded then
     return
   end
-  loaded = true
   local dir = noctalia.pluginDataDir()
   if dir == nil then
+    loaded = true
     return
   end
   cachePath = dir .. CACHE_FILE
   local body = noctalia.readFile(cachePath)
   if body == nil then
+    loaded = true
     return
   end
   local decoded = noctalia.json.decode(body)
   if type(decoded) ~= "table" then
+    loaded = true
     return
   end
   for key, record in pairs(decoded) do
@@ -186,6 +243,9 @@ local function load()
       cacheCount += 1
     end
   end
+  -- Mark loaded only after a complete decode: a callback interrupted by the
+  -- CPU budget must not leave the runtime with an empty translation cache.
+  loaded = true
 end
 
 local function save()
@@ -280,20 +340,18 @@ end
 -- Reasoning models can return very large `reasoning`/`usage` fields; decoding
 -- all of that would burn the 25 ms script callback budget even when the lyric
 -- JSON itself is small. Falls back to a full decode if extraction fails.
+local function skipSpace(text, index)
+  return string.find(text, "[^%s]", index) or (#text + 1)
+end
+
 local function extractContent(responseBody)
   local choicesPos = string.find(responseBody, '"choices"', 1, true)
   local pos = string.find(responseBody, '"content"', choicesPos or 1, true)
   if pos ~= nil then
-    local i = pos + 9
-    while i <= #responseBody and string.match(string.sub(responseBody, i, i), "%s") do
-      i += 1
-    end
-    if string.sub(responseBody, i, i) == ":" then
-      i += 1
-      while i <= #responseBody and string.match(string.sub(responseBody, i, i), "%s") do
-        i += 1
-      end
-      if string.sub(responseBody, i, i) == '"' then
+    local i = skipSpace(responseBody, pos + 9)
+    if string.byte(responseBody, i) == 58 then -- :
+      i = skipSpace(responseBody, i + 1)
+      if string.byte(responseBody, i) == 34 then -- "
         local quoteStart = i
         local j = i + 1
         local escaped = false
@@ -461,13 +519,7 @@ local function buildRequestBody(cfg, texts)
 
   local prompt
   if cfg.prompt ~= "" then
-    prompt = string.gsub(cfg.prompt, "{language}", function()
-      return cfg.language
-    end)
-    prompt = string.gsub(prompt, "{count}", function()
-      return tostring(#texts)
-    end)
-    prompt = prompt .. romanizeInstruction .. formatInstruction
+    prompt = promptForRequest(cfg.prompt, cfg.language, #texts) .. romanizeInstruction .. formatInstruction
   else
     prompt = table.concat({
       "You translate song lyrics.",
@@ -779,6 +831,21 @@ local function finishResponse(key, parsedResponse)
 end
 
 -- ── Public API ─────────────────────────────────────────────────────────────
+
+-- Decode the translation cache and warm the prompt hashes in their own
+-- callbacks so the first publish does not pay for them inside a poll.
+function M.preload()
+  load()
+end
+
+function M.warm()
+  local cfg = readConfig()
+  hashString(cfg.prompt)
+  hashString(cfg.romanizationLanguages)
+  if cfg.prompt ~= "" then
+    promptBase(cfg.prompt, cfg.language)
+  end
+end
 
 -- Returns (translations or nil, status, cacheKey, romanizations or nil).
 -- status: "idle" | "offline" | "loading" | "error" | "ready"

@@ -18,7 +18,12 @@ end
 -- True when `text` contains at least one letter from a non-Latin script that
 -- the romanization language list targets.
 function M.hasNonLatinLetter(text)
-  if type(text) ~= "string" then
+  if type(text) ~= "string" or text == "" then
+    return false
+  end
+  -- Fast path: pure ASCII cannot contain a non-Latin letter, and string.find
+  -- scans it in native code instead of walking every byte in Lua.
+  if string.find(text, "[\128-\255]") == nil then
     return false
   end
   local i = 1

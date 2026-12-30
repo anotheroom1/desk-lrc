@@ -226,6 +226,9 @@ local ENTITIES = {
 }
 
 local function htmlUnescape(value)
+  if string.find(value, "&", 1, true) == nil then
+    return value
+  end
   return (string.gsub(value, "&#?%w+;", ENTITIES))
 end
 
@@ -242,7 +245,12 @@ local function base64Decode(value)
   local out = buffer.create(#value * 3 // 4 + 3)
   local size = 0
   local accumulator, bits = 0, 0
+  local nextCheckpoint = 512
   for i = 1, #value do
+    if i == nextCheckpoint then
+      work.checkpoint()
+      nextCheckpoint += 512
+    end
     local byte = string.byte(value, i)
     if byte == 61 then -- =
       break
@@ -302,23 +310,15 @@ local function creditLine(value)
 end
 
 -- `(start,duration,flag)` at `pos`: returns start, duration and the position after the tag, or nil.
+-- One anchored native match avoids substring + three Lua pattern/integer checks per word tag.
+local YRC_TAG_PATTERN = "^(%((%-?%d+),(%-?%d+),%-?%d+%))"
+
 local function yrcTag(raw, pos)
-  if string.byte(raw, pos) ~= 40 then -- (
+  local tag, startText, durationText = string.match(raw, YRC_TAG_PATTERN, pos)
+  if tag == nil then
     return nil
   end
-  local close = string.find(raw, ")", pos, true)
-  if close == nil then
-    return nil
-  end
-  local a, b, c = string.match(string.sub(raw, pos + 1, close - 1), "^([^,]*),([^,]*),(.*)$")
-  if a == nil then
-    return nil
-  end
-  local start, duration = integer(a), integer(b)
-  if start == nil or duration == nil or integer(c) == nil then
-    return nil
-  end
-  return start, duration, close + 1
+  return tonumber(startText), tonumber(durationText), pos + #tag
 end
 
 -- `[start,duration](start,duration,0)word(start,duration,0)word`
@@ -344,22 +344,25 @@ local function parseYrcLine(raw)
   local size = 0
   local pos = close + 1
   local length = #raw
+  local tagStart, tagDuration, after = yrcTag(raw, pos)
   while pos <= length do
     work.checkpoint()
-    local tagStart, tagDuration, after = yrcTag(raw, pos)
     if tagStart == nil or tagStart < 0 or tagDuration < 0 then
       return nil
     end
     -- The segment runs to the next "(" that opens a valid tag; other parentheses are lyric text.
     local finish = after
+    local nextStart, nextDuration, nextAfter = nil, nil, nil
     while true do
       local paren = string.find(raw, "(", finish, true)
       if paren == nil then
         finish = length + 1
         break
       end
-      if yrcTag(raw, paren) ~= nil then
+      local candidateStart, candidateDuration, candidateAfter = yrcTag(raw, paren)
+      if candidateStart ~= nil then
         finish = paren
+        nextStart, nextDuration, nextAfter = candidateStart, candidateDuration, candidateAfter
         break
       end
       finish = paren + 1
@@ -383,6 +386,7 @@ local function parseYrcLine(raw)
         endMs = tagStart + tagDuration,
       })
     end
+    tagStart, tagDuration, after = nextStart, nextDuration, nextAfter
   end
   if #line.words == 0 then
     return nil
