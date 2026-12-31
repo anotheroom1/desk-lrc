@@ -10,6 +10,7 @@
 -- [lockscreen_widgets] in the Noctalia config.
 
 local playback = require("./playback.luau")
+local language = require("./language.luau")
 local romanizationHelper = require("./romanization.luau")
 
 local function clamp(value, low, high)
@@ -234,6 +235,7 @@ end
 -- ── State ───────────────────────────────────────────────────────────────────
 
 local lyrics = nil
+local translationLanguage = "id"
 local generation = 0
 local linesGeneration = 0
 local displayLines = {} -- { { timeMs, text } }, includes the synthetic "♪" intro
@@ -282,6 +284,9 @@ local OUTLINE_DIRECTIONS = {
 
 local function onLyrics(value)
   lyrics = value
+  translationLanguage = if value ~= nil and type(value.translationLanguage) == "string"
+    then value.translationLanguage
+    else "id"
   generation += 1
 
   local hasSynced = value ~= nil and type(value.lines) == "table" and #value.lines > 0
@@ -637,6 +642,9 @@ local function refresh()
       if line ~= nil then
         local text = line.text or ""
         local translation = line.translation or ""
+        if translation ~= "" and language.isTargetLanguage(text, translationLanguage) then
+          translation = ""
+        end
         local romanization = line.romanization or ""
         local primaryText = if TRANSLATION_MODE == "replace"
             and showTranslationEffective
@@ -707,6 +715,9 @@ local function refresh()
       if line ~= nil then
         text = line.text or ""
         translation = line.translation or ""
+        if translation ~= "" and language.isTargetLanguage(text, translationLanguage) then
+          translation = ""
+        end
         romanization = line.romanization or ""
         slotHasRomanization = romanization ~= ""
       end

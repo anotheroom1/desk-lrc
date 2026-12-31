@@ -516,9 +516,26 @@ end
 -- track and is kept on disk so replays keep the chosen lyrics.
 
 local manualPath = nil
+local manualDir = nil
 local manualResults = {} -- track key -> result
 local manualIdentityCache = {}
 local manualFallbackCache = {}
+
+local function resultFromManualRecord(record)
+  if type(record) ~= "table" or type(record.lines) ~= "table" then
+    return nil
+  end
+  local result = lrc.newResult("ready")
+  result.lines = record.lines
+  result.plain = record.plain or {}
+  result.instrumental = record.instrumental == true
+  result.recordingDurationMs = tonumber(record.recordingDurationMs) or 0
+  result.source = providers.MANUAL
+  for _, line in ipairs(result.lines) do
+    line.words = line.words or {}
+  end
+  return result
+end
 
 local function loadManual()
   local dir = noctalia.pluginDataDir()
@@ -526,47 +543,76 @@ local function loadManual()
     return
   end
   manualPath = dir .. "/manual.json"
+  manualDir = dir .. "/manual"
   local body = noctalia.readFile(manualPath)
-  if body == nil then
-    return
-  end
-  local decoded = noctalia.json.decode(body)
-  if type(decoded) ~= "table" then
-    return
-  end
-  for key, record in pairs(decoded) do
-    if type(key) == "string" and type(record) == "table" and type(record.lines) == "table" then
-      local result = lrc.newResult("ready")
-      result.lines = record.lines
-      result.plain = record.plain or {}
-      result.instrumental = record.instrumental == true
-      result.recordingDurationMs = tonumber(record.recordingDurationMs) or 0
-      result.source = providers.MANUAL
-      for _, line in ipairs(result.lines) do
-        line.words = line.words or {}
+  if body ~= nil then
+    local decoded = noctalia.json.decode(body)
+    if type(decoded) == "table" then
+      for key, record in pairs(decoded) do
+        if type(key) == "string" then
+          local result = resultFromManualRecord(record)
+          if result ~= nil then
+            manualResults[key] = result
+          end
+        end
       end
-      manualResults[key] = result
+    end
+  end
+  -- New selections are written one small file per track so saving a selection
+  -- does not re-encode the whole manual.json (which can exceed 25 ms).
+  local files = noctalia.listDir(manualDir)
+  if type(files) == "table" then
+    for _, name in ipairs(files) do
+      if type(name) == "string" and string.sub(name, -5) == ".json" then
+        local overlayBody = noctalia.readFile(manualDir .. "/" .. name)
+        local overlay = if overlayBody ~= nil then noctalia.json.decode(overlayBody) else nil
+        if type(overlay) == "table" and type(overlay.key) == "string" then
+          local result = resultFromManualRecord(overlay.result)
+          if result ~= nil then
+            manualResults[overlay.key] = result
+          end
+        end
+      end
     end
   end
 end
 
-local function saveManual()
-  if manualPath == nil then
+local function manualFileName(key)
+  local h1, h2 = 5381, 52711
+  for i = 1, #key do
+    local byte = string.byte(key, i)
+    h1 = (h1 * 33 + byte) % 2147483647
+    h2 = (h2 * 65599 + byte) % 2147483647
+  end
+  return h1 .. "-" .. h2 .. ".json"
+end
+
+local function saveManual(key, result)
+  if manualDir == nil then
+    local dir = noctalia.pluginDataDir()
+    if dir == nil then
+      return
+    end
+    manualDir = dir .. "/manual"
+  end
+  if not noctalia.mkdirAll(manualDir) then
+    noctalia.log("desk-lrc: cannot create manual lyrics directory")
     return
   end
-  local out = {}
-  for key, result in pairs(manualResults) do
-    out[key] = {
+  local record = {
+    key = key,
+    result = {
       lines = result.lines,
       plain = result.plain,
       instrumental = result.instrumental,
       recordingDurationMs = result.recordingDurationMs,
-    }
-  end
-  local temporary = manualPath .. ".tmp"
-  local written, err = noctalia.writeFile(temporary, noctalia.json.encode(out))
+    },
+  }
+  local path = manualDir .. "/" .. manualFileName(key)
+  local temporary = path .. ".tmp"
+  local written, err = noctalia.writeFile(temporary, noctalia.json.encode(record))
   if written then
-    written, err = noctalia.renameFile(temporary, manualPath)
+    written, err = noctalia.renameFile(temporary, path)
   end
   if not written then
     noctalia.log(`desk-lrc: cannot save manual lyrics: {err}`)
@@ -581,7 +627,7 @@ local function setManualResult(key, result)
   manualResults[key] = result
   manualIdentityCache[key] = nil
   table.clear(manualFallbackCache)
-  saveManual()
+  saveManual(key, result)
 end
 
 local function manualIdentity(key)
@@ -1457,6 +1503,7 @@ local subject = {
 local lastSeen = nil -- { busName, positionMs, rate, playing, at }
 local published = nil
 local requestedTranslationKey = nil -- one-shot: only this publish may start an AI request
+local autoTranslation = {} -- autoKey -> { result = result, phase = "idle" | "running" | "offline" | "done" }
 
 -- The lyric result is immutable once parsed, so build its text list once and
 -- reuse it across polls instead of rebuilding it four times a second.
@@ -1484,17 +1531,12 @@ local function linesForState(result, translations, romanizations)
   local lines = table.create(#resultLines)
   for i = 1, #resultLines do
     local line = resultLines[i]
-    local romanization = ""
-    if romanizations ~= nil then
-      local raw = romanizations[i]
-      if type(raw) == "string" and raw ~= "" then
-        romanization = romanizationHelper.clean(line.text or "", raw)
-      end
-    end
+    -- translate.prepare already cleaned the romanization and cleared target-language
+    -- translations; avoid repeating that work on every publish.
+    local romanization = if romanizations ~= nil and type(romanizations[i]) == "string"
+      then romanizations[i]
+      else ""
     local translation = if translations ~= nil then (translations[i] or "") else ""
-    if translation ~= "" and translate.isTargetLanguage(line.text or "") then
-      translation = ""
-    end
     lines[i] = {
       timeMs = line.timeMs,
       endMs = line.endMs,
@@ -1507,6 +1549,22 @@ local function linesForState(result, translations, romanizations)
   return lines
 end
 
+local function effectiveAutoTranslate()
+  local override = noctalia.state.get("auto_translate_override")
+  if type(override) == "boolean" then
+    return override
+  end
+  return noctalia.getConfig("auto_translate") == true
+end
+
+local function currentTargetLanguage()
+  local override = noctalia.state.get("translate_language_override")
+  if type(override) == "string" and override ~= "" then
+    return override
+  end
+  return tostring(noctalia.getConfig("translate_language") or "id")
+end
+
 local function publish(player, hasTrack)
   local result = if hasTrack then (manualResultFor(subject.requestKey, player) or subject.result) else nil
   local translations = nil
@@ -1515,13 +1573,41 @@ local function publish(player, hasTrack)
   local translationKey = ""
   if result ~= nil and result.status == "ready" and #result.lines > 0 then
     local texts = textsForResult(result)
-    -- Only a panel request (or Re-translate) may start an AI translation
-    -- request; otherwise cached translations are still displayed.
-    local allowRequest = requestedTranslationKey ~= nil and requestedTranslationKey == subject.requestKey
+    local manualRequest = requestedTranslationKey ~= nil and requestedTranslationKey == subject.requestKey
+    local autoRequest = false
+    local autoState = nil
+    if not manualRequest and effectiveAutoTranslate() then
+      local autoKey = subject.requestKey .. "\0" .. currentTargetLanguage()
+      autoState = autoTranslation[autoKey]
+      if autoState == nil or autoState.result ~= result then
+        autoState = { result = result, phase = "idle" }
+        autoTranslation[autoKey] = autoState
+      end
+      if autoState.phase == "idle" or (autoState.phase == "offline" and not offline) then
+        autoRequest = true
+      end
+    end
+    local allowRequest = manualRequest or autoRequest
+    if autoRequest then
+      autoState.phase = "running"
+    end
     translations, translationStatus, translationKey, romanizations =
       translate.prepare(subject.requestKey, texts, offline, allowRequest)
-    if allowRequest then
+    if manualRequest then
       requestedTranslationKey = nil
+    end
+    if autoState ~= nil then
+      if autoRequest then
+        if translationStatus == "offline" then
+          autoState.phase = "offline"
+        elseif translationStatus == "loading" then
+          autoState.phase = "running"
+        else
+          autoState.phase = "done"
+        end
+      elseif autoState.phase == "running" and translationStatus ~= "loading" then
+        autoState.phase = "done"
+      end
     end
   elseif result ~= nil and result.status == "ready" then
     translationStatus = "empty"
@@ -1538,6 +1624,7 @@ local function publish(player, hasTrack)
       lengthMs = player.lengthMs or 0,
       status = if result == nil then "loading" else result.status,
       offsetMs = trackOffset(player),
+      translationLanguage = translate.activeLanguage(),
     }
   end
   local signature =
@@ -2009,6 +2096,7 @@ end
 function onConfigChanged()
   offline = noctalia.getSetting("shell.offline_mode") == true
   translate.resetFailures()
+  table.clear(autoTranslation)
   if initStep >= INIT_LOAD_STEPS then
     poll()
   end
@@ -2021,6 +2109,15 @@ end
 -- noctalia msg plugin noctalia/lyrics:service all offset +250|-250|<ms>|reset
 -- noctalia msg plugin noctalia/lyrics:service all status
 function onIpc(event, payload)
+  if event == "auto" then
+    local arg = string.lower(tostring(payload or ""))
+    if arg ~= "on" and arg ~= "off" and arg ~= "true" and arg ~= "false" and arg ~= "1" and arg ~= "0" then
+      noctalia.notifyError(noctalia.tr("ipc.title"), "auto expects on|off")
+      return
+    end
+    noctalia.state.set("auto_translate_override", arg == "on" or arg == "true" or arg == "1")
+    return
+  end
   local player = noctalia.mediaPlayer()
   if player == nil then
     noctalia.notify(noctalia.tr("ipc.title"), noctalia.tr("status.nothing-playing"))
@@ -2089,6 +2186,15 @@ noctalia.state.watch("search_request", function(_value)
 end)
 noctalia.state.watch("lyric_select_request", function(_value)
   poll()
+end)
+noctalia.state.watch("auto_translate_override", function(_value)
+  table.clear(autoTranslation)
+  if _value == true then
+    translate.resetFailures()
+  end
+  if initStep >= INIT_LOAD_STEPS then
+    poll()
+  end
 end)
 
 -- Translation responses are parsed and saved in their own state-watch

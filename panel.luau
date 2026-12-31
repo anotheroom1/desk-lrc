@@ -7,6 +7,7 @@
 --   control_request           -> one-shot translate / offset / retranslate requests
 
 local playback = require("./playback.luau")
+local language = require("./language.luau")
 
 local languageDraft = nil
 local offsetDraft = nil
@@ -91,6 +92,14 @@ local function effectiveShowTranslation()
   return true
 end
 
+local function effectiveAutoTranslate()
+  local override = noctalia.state.get("auto_translate_override")
+  if type(override) == "boolean" then
+    return override
+  end
+  return noctalia.getConfig("auto_translate") == true
+end
+
 local function effectiveActiveLine()
   local override = noctalia.state.get("active_line_override")
   if type(override) == "number" then
@@ -146,13 +155,20 @@ local function currentLineInfo()
       line = lines[1]
     end
   end
+  local translation = if line ~= nil then line.translation or "" else ""
+  local targetLanguage = if lyrics ~= nil and type(lyrics.translationLanguage) == "string"
+    then lyrics.translationLanguage
+    else "id"
+  if translation ~= "" and line ~= nil and language.isTargetLanguage(line.text or "", targetLanguage) then
+    translation = ""
+  end
   return {
     applies = applies,
     index = index or 0,
     count = count,
     line = line,
     text = if line ~= nil then line.text or "" else "",
-    translation = if line ~= nil then line.translation or "" else "",
+    translation = translation,
     romanization = if line ~= nil then line.romanization or "" else "",
     lyrics = lyrics,
     player = player,
@@ -211,6 +227,7 @@ render = function()
   local activeLine = effectiveActiveLine()
   local showRomanization = effectiveShowRomanization()
   local showTranslation = effectiveShowTranslation()
+  local autoTranslate = effectiveAutoTranslate()
   local lyricGap = effectiveGap("lyric_gap_override", "lyric_gap_effective", 6)
   local elementGap = effectiveGap("element_gap_override", "element_gap_effective", 0)
   local translationGap = effectiveGap("translation_gap_override", "translation_gap_effective", 0)
@@ -601,6 +618,16 @@ render = function()
   }))
   table.insert(rows, ui.row({ gap = 10, align = "center" }, {
     ui.label({
+      key = "auto-translate-label",
+      text = noctalia.tr("panel.auto_translate"),
+      fontSize = 13,
+      color = "on_surface",
+      flexGrow = 1,
+    }),
+    ui.toggle({ key = "auto-translate-toggle", checked = autoTranslate, onChange = "onToggleAutoTranslate" }),
+  }))
+  table.insert(rows, ui.row({ gap = 10, align = "center" }, {
+    ui.label({
       key = "outline-label",
       text = noctalia.tr("panel.text_outline"),
       fontSize = 13,
@@ -797,6 +824,11 @@ end
 
 function onToggleShowTranslation(value)
   noctalia.state.set("show_translation_override", value == "true")
+  render()
+end
+
+function onToggleAutoTranslate(value)
+  noctalia.state.set("auto_translate_override", value == "true")
   render()
 end
 

@@ -6,6 +6,7 @@
     "active_line": "Active Line",
     "ai_enable": "Translate",
     "ai_translation": "AI Translation",
+    "auto_translate": "Auto Translate",
     "apply": "Apply",
     "copied": "Copied lyric",
     "copy": "Copy",
@@ -80,6 +81,10 @@
     "active_line": {
       "description": "Which visible row (1-based) shows the active lyric line; clamped to the number of visible lines",
       "label": "Active Line"
+    },
+    "auto_translate": {
+      "description": "Automatically translate each new track once when its lyrics are ready, including cached partial translations",
+      "label": "Auto Translate"
     },
     "ai_api_key": {
       "description": "API key for the AI endpoint. Leave empty for local endpoints that do not need one.",

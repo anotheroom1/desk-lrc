@@ -96,7 +96,8 @@ provides runtime controls without editing Noctalia's settings file:
 - **Show Translation** — hides/shows the translated row at runtime (`show_translation_override`).
 - **Active Line** slider (1–15) — which visible row shows the active lyric line (clamped to `visible_lines`; default `2`).
 - **Lyric Spacing**, **Element Spacing**, and **Romanization–Translation Spacing** sliders (0–64 px) — adjust spacing between lyric lines, between elements inside a lyric, and between the romanization and translation rows.
-- **AI Translation** button (**Translate**) — requests a translation from the AI for the current track once. It never requests automatically on track change; cached translations are still shown when available. While the request runs the button reads **Translating…** and is disabled.
+- **AI Translation** button (**Translate**) — requests a translation from the AI for the current track once. Cached translations are still shown when available. While the request runs the button reads **Translating…** and is disabled.
+- **Auto Translate** toggle — when enabled, automatically requests a translation when the current track's lyrics become ready and for new tracks, once per track/lyrics/language (runtime override `auto_translate_override`). The persistent default is the `auto_translate` plugin setting.
 - **Text Outline** — overrides the desktop widget's `text_outline` at runtime.
 - **Outline Width** slider (0–8 px) and **Outline Color** button (opens Noctalia's color picker) — override the outline at runtime.
 - **Language** — overrides `translate_language` at runtime.
@@ -186,21 +187,26 @@ skips it in the chain.
 
 ## AI translation
 
-AI translation is request-only. It lives in the service: pressing **Translate**
-in the control panel sends the current lyric lines to an **OpenAI-compatible**
-`/chat/completions` endpoint and asks for a JSON array of translated strings
-with the same length and order. The service never sends a translation request
-by itself on track change; it only displays translations already present in the
-cache (`translations.json`). While a request is in flight the original lyrics
-keep showing; when it completes the widget receives the same timed lines with an
-extra `translation` field per line. **Re-translate** drops the cached
-translation for the current track before requesting again.
+AI translation lives in the service and uses an **OpenAI-compatible**
+`/chat/completions` endpoint. By default it is request-only: pressing
+**Translate** in the control panel sends the current lyric lines and asks for a
+JSON array of translated strings with the same length and order. When
+**Auto Translate** is enabled (`auto_translate` setting or the panel toggle),
+the service automatically makes the same request once when a track's lyrics
+are ready (and for each new track); cached translations are still shown when
+available (`translations.json`). Auto mode does not loop on failure: a failed or
+incomplete attempt is marked done for that track result and the normal 30 s
+failure backoff applies. While a request is in flight the original lyrics keep
+showing; when it completes the widget receives the same timed lines with an
+extra `translation` field per line. **Re-translate** drops the cached translation
+for the current track before requesting again.
 
 Plugin-level settings (Settings → Plugins → gear on **Desk LRC**):
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
 | `translate_language` | `string` | `id` | Target language code or name sent to the prompt, e.g. `id`, `en`, `ja`, `Indonesian`. |
+| `auto_translate` | `bool` | `false` | Automatically translate each new track once when its lyrics are ready. Can be overridden at runtime with the panel toggle (`auto_translate_override`). |
 | `ai_base_url` | `string` | `https://api.openai.com/v1` | OpenAI-compatible base URL; the plugin appends `/chat/completions`. Works with OpenAI, OpenRouter, Groq, Ollama (`http://localhost:11434/v1`), etc. |
 | `ai_api_key` | `string` (secret) | empty | Bearer token. Leave empty for local endpoints that do not require one. |
 | `ai_model` | `string` | `gpt-4o-mini` | Model name sent to the endpoint. |
@@ -313,7 +319,14 @@ noctalia msg plugin anotheroom/desk-lrc:service all offset reset
 noctalia msg plugin anotheroom/desk-lrc:service all status
 noctalia msg plugin anotheroom/desk-lrc:service all translate
 noctalia msg plugin anotheroom/desk-lrc:service all retranslate
+noctalia msg plugin anotheroom/desk-lrc:service all auto on
+noctalia msg plugin anotheroom/desk-lrc:service all auto off
 ```
+
+`auto on`/`auto off` set the same runtime override as the panel toggle.
+Manual selections are loaded from the legacy `<pluginDataDir>/manual.json` and
+from `<pluginDataDir>/manual/*.json`; new selections are written as one small
+per-track file so saving does not re-encode the whole manual store.
 
 ## Differences from the QML widget
 

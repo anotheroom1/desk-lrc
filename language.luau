@@ -137,9 +137,6 @@ local function languageCode(language)
 end
 
 local function anyCodepoint(text, test)
-  if type(text) ~= "string" or text == "" or utf8.len(text) == nil then
-    return false
-  end
   for _, cp in utf8.codes(text) do
     if test(cp) then
       return true
@@ -250,45 +247,61 @@ local function hasMarker(text, words, useIndonesianAffixes)
   return hits * 3 >= total
 end
 
+local targetCache = {}
+local targetCacheCount = 0
+
 function M.isTargetLanguage(text, language)
   if type(text) ~= "string" then
     return false
   end
-  local trimmed = string.match(text, "^%s*(.-)%s*$") or text
+  local trimmed = noctalia.string.trim(text)
   if trimmed == "" then
     return false
   end
   local code = languageCode(language)
+  local cacheKey = code .. "\0" .. trimmed
+  local cached = targetCache[cacheKey]
+  if cached ~= nil then
+    return cached
+  end
+  local result = false
+  local hasHighByte = string.find(trimmed, "[\128-\255]") ~= nil
   if code == "ja" then
-    return anyCodepoint(trimmed, function(cp)
+    result = hasHighByte and anyCodepoint(trimmed, function(cp)
       return isKana(cp) or isHan(cp)
     end)
   elseif code == "zh" then
-    return anyCodepoint(trimmed, isHan) and not anyCodepoint(trimmed, isKana)
+    result = hasHighByte and anyCodepoint(trimmed, isHan) and not anyCodepoint(trimmed, isKana)
   elseif code == "ko" then
-    return anyCodepoint(trimmed, isHangul)
+    result = hasHighByte and anyCodepoint(trimmed, isHangul)
   elseif code == "ru" or code == "uk" or code == "be" or code == "bg" or code == "sr" or code == "mk" or code == "ky" then
-    return anyCodepoint(trimmed, isCyrillic)
+    result = hasHighByte and anyCodepoint(trimmed, isCyrillic)
   elseif code == "ar" then
-    return anyCodepoint(trimmed, isArabic)
+    result = hasHighByte and anyCodepoint(trimmed, isArabic)
   elseif code == "hi" then
-    return anyCodepoint(trimmed, isDevanagari)
+    result = hasHighByte and anyCodepoint(trimmed, isDevanagari)
   elseif code == "pa" then
-    return anyCodepoint(trimmed, isGurmukhi)
+    result = hasHighByte and anyCodepoint(trimmed, isGurmukhi)
   elseif code == "th" then
-    return anyCodepoint(trimmed, isThai)
+    result = hasHighByte and anyCodepoint(trimmed, isThai)
+  elseif code == "id" or code == "en" then
+    -- Latin-script targets: do not treat a line containing another script as
+    -- already translated. Pure ASCII skips UTF-8 scanning entirely.
+    if not hasHighByte or not anyCodepoint(trimmed, isNonLatinScript) then
+      if code == "id" then
+        result = hasMarker(trimmed, INDONESIAN_SET, true)
+      else
+        result = hasMarker(trimmed, ENGLISH_SET, false)
+      end
+    end
   end
-  -- Latin-script targets: do not treat a line containing another script as
-  -- already translated.
-  if anyCodepoint(trimmed, isNonLatinScript) then
-    return false
+  if targetCacheCount >= 4096 then
+    table.clear(targetCache)
+    targetCacheCount = 0
   end
-  if code == "id" then
-    return hasMarker(trimmed, INDONESIAN_SET, true)
-  elseif code == "en" then
-    return hasMarker(trimmed, ENGLISH_SET, false)
-  end
-  return false
+  targetCache[cacheKey] = result
+  targetCacheCount += 1
+  return result
 end
 
 return M

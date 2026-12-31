@@ -63,6 +63,13 @@ description_key = "settings.ai_reasoning_effort.description"
 default = ""
 
 [[setting]]
+key = "auto_translate"
+type = "bool"
+label_key = "settings.auto_translate.label"
+description_key = "settings.auto_translate.description"
+default = false
+
+[[setting]]
 key = "ai_romanization"
 type = "bool"
 label_key = "settings.ai_romanization.label"

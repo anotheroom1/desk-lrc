@@ -693,25 +693,51 @@ end
 
 local VOCALIZATIONS = {
   ah = true,
+  ahh = true,
+  ay = true,
   ayy = true,
+  da = true,
+  du = true,
   eh = true,
   ha = true,
+  he = true,
   hee = true,
   hey = true,
+  hm = true,
   hmm = true,
   ho = true,
+  hu = true,
   huh = true,
   la = true,
+  lai = true,
+  lala = true,
+  lalala = true,
   mm = true,
+  mmm = true,
   na = true,
+  nana = true,
   oh = true,
+  ohh = true,
   ooh = true,
+  oooh = true,
+  ra = true,
+  re = true,
+  ri = true,
+  ro = true,
+  ru = true,
   uh = true,
+  wa = true,
+  wah = true,
   whoa = true,
+  wo = true,
   woah = true,
   woo = true,
+  wow = true,
+  ya = true,
+  yah = true,
   yeah = true,
   yay = true,
+  yo = true,
 }
 
 local function onlyVocalizations(text)
@@ -798,14 +824,15 @@ local function missingIndices(job)
 end
 
 local function storeJob(key, job, partial)
-  store(key, {
+  local record = {
     savedAt = noctalia.nowMs(),
     language = job.cfg.language,
     model = job.cfg.model,
     lines = job.translations,
     romanizations = job.romanizations,
     partial = partial,
-  })
+  }
+  store(key, record)
 end
 
 local lastNotifyAt = 0
@@ -1000,6 +1027,9 @@ local function finishResponse(key, parsedResponse)
       work.checkpoint()
     end
     local absolute = if indices == nil then i else indices[i]
+    if job.skipTranslation[absolute] == nil then
+      job.skipTranslation[absolute] = language.isTargetLanguage(texts[i] or "", cfg.language)
+    end
     local skipTranslation = job.skipTranslation[absolute] == true
     local value = if cfg.romanize and romanizations ~= nil then (romanizations[i] or "") else ""
     if cfg.romanize and value ~= "" then
@@ -1090,7 +1120,7 @@ local function finishResponse(key, parsedResponse)
   if (#translationIndices == 0 and #romanizationIndices == 0) or job.retries >= MAX_RETRY_REQUESTS then
     jobs[key] = nil
     inFlight[key] = nil
-    failedUntil[key] = nil
+    failedUntil[key] = noctalia.nowMs() + RETRY_MS
     noctalia.log(`desk-lrc: translation incomplete; {#missing} lines missing`)
     return
   end
@@ -1328,8 +1358,7 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
     givenUp = {},
   }
   for i = 1, #texts do
-    job.skipTranslation[i] = language.isTargetLanguage(texts[i], cfg.language)
-    job.translations[i] = if seed ~= nil and not job.skipTranslation[i] then (seed.lines[i] or "") else ""
+    job.translations[i] = if seed ~= nil then (seed.lines[i] or "") else ""
     local seededRomanization = if seed ~= nil and type(seed.romanizations) == "table"
       then (seed.romanizations[i] or "")
       else ""
