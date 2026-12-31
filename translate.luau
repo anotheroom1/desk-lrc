@@ -9,6 +9,7 @@
 -- Settings are plugin-level (see [[setting]] in plugin.toml):
 --   translate_language, ai_base_url, ai_api_key, ai_model, ai_prompt, ai_romanization
 
+local catalog = require("./catalog.luau")
 local romanization = require("./romanization.luau")
 
 local M = {}
@@ -934,6 +935,95 @@ function M.warmPrompt()
   end
 end
 
+local lyricIdentityCache = {}
+local translationAliases = {}
+local translationMisses = {}
+
+local function lyricIdentity(lyricKey)
+  local identity = lyricIdentityCache[lyricKey]
+  if identity == nil then
+    identity = catalog.trackIdentityFromKey(lyricKey) or false
+    lyricIdentityCache[lyricKey] = identity
+  end
+  return if identity == false then nil else identity
+end
+
+-- Find a cached translation for the same song saved under another track key
+-- (for example when the player changes trackId or adds a title decoration).
+local function resolveCacheEntry(lyricKey, key, lineCount)
+  local record = cache[key]
+  if record ~= nil then
+    return key, record
+  end
+  local aliasKey = translationAliases[key]
+  if aliasKey ~= nil then
+    local aliased = cache[aliasKey]
+    if aliased ~= nil then
+      return aliasKey, aliased
+    end
+    translationAliases[key] = nil
+  end
+  local missToken = tostring(cacheCount) .. ":" .. tostring(cacheVersion)
+  if translationMisses[key] == missToken then
+    return nil, nil
+  end
+  local wanted = lyricIdentity(lyricKey)
+  if wanted == nil then
+    translationMisses[key] = missToken
+    return nil, nil
+  end
+  local suffix = string.sub(key, #lyricKey + 1)
+  local bestKey, bestRecord, bestScore = nil, nil, nil
+  local bestComplete, bestSavedAt = false, 0
+  for candidateKey, candidate in pairs(cache) do
+    if
+      candidateKey ~= key
+      and type(candidate) == "table"
+      and type(candidate.lines) == "table"
+      and (lineCount == nil or #candidate.lines == lineCount)
+      and #candidateKey > #suffix
+      and string.sub(candidateKey, -#suffix) == suffix
+    then
+      local separator = string.find(candidateKey, "\n", 1, true)
+      if separator ~= nil then
+        local identity = lyricIdentity(string.sub(candidateKey, 1, separator - 1))
+        if identity ~= nil then
+          local score = catalog.songScore(wanted, identity)
+          if score ~= nil then
+            local complete = candidate.partial ~= true
+            local savedAt = tonumber(candidate.savedAt) or 0
+            local better = bestScore == nil
+              or score > bestScore
+              or (score == bestScore and complete and not bestComplete)
+              or (score == bestScore and complete == bestComplete and savedAt > bestSavedAt)
+            if better then
+              bestKey, bestRecord, bestScore = candidateKey, candidate, score
+              bestComplete, bestSavedAt = complete, savedAt
+            end
+          end
+        end
+      end
+    end
+  end
+  if bestKey ~= nil then
+    translationAliases[key] = bestKey
+  else
+    translationMisses[key] = missToken
+  end
+  return bestKey, bestRecord
+end
+
+-- Pre-decode the song identities embedded in cached translation keys so the
+-- first cross-key cache lookup does not do all of that work in one poll.
+function M.warmKeys()
+  for candidateKey in pairs(cache) do
+    local separator = string.find(candidateKey, "\n", 1, true)
+    if separator ~= nil then
+      lyricIdentity(string.sub(candidateKey, 1, separator - 1))
+    end
+  end
+end
+
 -- Returns (translations or nil, status, cacheKey, romanizations or nil).
 -- status: "idle" | "offline" | "loading" | "error" | "ready"
 -- Cached translations are returned even when allowRequest is false; only
@@ -946,7 +1036,10 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
   end
 
   local key = cacheKeyFor(lyricKey, cfg)
-  local record = cache[key]
+  local resolvedKey, record = resolveCacheEntry(lyricKey, key, #texts)
+  if resolvedKey ~= nil then
+    key = resolvedKey
+  end
   if record ~= nil
     and type(record.lines) == "table"
     and #record.lines == #texts
@@ -1056,6 +1149,10 @@ function M.invalidate(lyricKey, texts)
     return
   end
   local key = cacheKeyFor(lyricKey, cfg)
+  local resolvedKey = resolveCacheEntry(lyricKey, key, #texts)
+  if resolvedKey ~= nil then
+    key = resolvedKey
+  end
   if cache[key] ~= nil then
     cache[key] = nil
     cacheCount = math.max(0, cacheCount - 1)
@@ -1063,6 +1160,8 @@ function M.invalidate(lyricKey, texts)
   end
   jobs[key] = nil
   failedUntil[key] = nil
+  translationAliases[key] = nil
+  table.clear(translationMisses)
 end
 
 -- Parse at most one completed AI response per call. Called from the service

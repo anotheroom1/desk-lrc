@@ -97,6 +97,10 @@ local function joinedArtists(player)
   return table.concat(player.artists or {}, ", ")
 end
 
+local function playerIdentity(player)
+  return catalog.makeIdentity(player.title, joinedArtists(player), player.lengthMs)
+end
+
 local function lookupTrack(player, staleLength)
   return {
     title = player.title,
@@ -283,6 +287,7 @@ local function loadDiskStep(limit)
       and type(meta.durationMs) == "number"
     then
       meta.result = string.sub(line, tab + 1)
+      meta.identity = catalog.trackIdentityFromKey(meta.key)
       if not diskExpired(meta, state.now) then
         if disk[meta.key] == nil then
           diskCount += 1
@@ -340,6 +345,7 @@ local function storeDisk(key, rawTrack, result, now)
     usedAt = now,
     album = rawTrack.album,
     durationMs = rawTrack.durationMs,
+    identity = catalog.makeIdentity(rawTrack.title, rawTrack.artist, rawTrack.durationMs),
     result = noctalia.json.encode({
       lines = result.lines,
       plain = result.plain,
@@ -359,6 +365,35 @@ local function storeDisk(key, rawTrack, result, now)
     diskCount -= 1
   end
   saveDisk()
+end
+
+-- Best disk cache entry for the player when its exact track key changed (for example the
+-- same song reported with another trackId or a translated/extra title).
+local function findDiskMatch(exactKey, player, now)
+  local wanted = playerIdentity(player)
+  local bestKey, bestScore, bestUsedAt = nil, nil, 0
+  for candidateKey, record in pairs(disk) do
+    if record.status == "ready" and not diskExpired(record, now) then
+      local identity = record.identity
+      if identity == nil then
+        identity = catalog.trackIdentityFromKey(candidateKey)
+        record.identity = identity
+      end
+      if identity ~= nil then
+        local score = catalog.songScore(wanted, identity)
+        if score ~= nil then
+          if candidateKey == exactKey then
+            score += 500000000
+          end
+          local usedAt = tonumber(record.usedAt) or 0
+          if bestScore == nil or score > bestScore or (score == bestScore and usedAt > bestUsedAt) then
+            bestKey, bestScore, bestUsedAt = candidateKey, score, usedAt
+          end
+        end
+      end
+    end
+  end
+  return bestKey
 end
 
 -- The cached result for `key`, or nil when there is none, it expired or it failed to decode.
@@ -536,13 +571,56 @@ local function saveManual()
   end
 end
 
+local manualIdentityCache = {}
+local manualFallbackCache = {}
+
 local function setManualResult(key, result)
   if type(key) ~= "string" or key == "" or result == nil then
     return
   end
   result.source = providers.MANUAL
   manualResults[key] = result
+  manualIdentityCache[key] = nil
+  table.clear(manualFallbackCache)
   saveManual()
+end
+
+local function manualIdentity(key)
+  local identity = manualIdentityCache[key]
+  if identity == nil then
+    identity = catalog.trackIdentityFromKey(key) or false
+    manualIdentityCache[key] = identity
+  end
+  return if identity == false then nil else identity
+end
+
+-- A manual selection saved under another track key still applies when the same
+-- song is played again with a different trackId/title decoration.
+local function manualResultFor(key, player)
+  local direct = manualResults[key]
+  if direct ~= nil then
+    return direct
+  end
+  local cached = manualFallbackCache[key]
+  if cached ~= nil then
+    return if cached == false then nil else cached
+  end
+  if player == nil then
+    return nil
+  end
+  local wanted = playerIdentity(player)
+  local bestResult, bestScore = nil, nil
+  for candidateKey, result in pairs(manualResults) do
+    local identity = manualIdentity(candidateKey)
+    if identity ~= nil then
+      local score = catalog.songScore(wanted, identity)
+      if score ~= nil and (bestScore == nil or score > bestScore) then
+        bestResult, bestScore = result, score
+      end
+    end
+  end
+  manualFallbackCache[key] = bestResult or false
+  return bestResult
 end
 
 -- ── Lookups ─────────────────────────────────────────────────────────────────
@@ -1241,7 +1319,7 @@ function complete(entry, result)
 end
 
 -- A still valid ready result for `key` from memory or disk, or nil.
-local function cachedReady(key, now)
+local function cachedReady(key, now, player)
   local entry = entries[key]
   if entry ~= nil then
     if entry.result ~= nil and entry.result.status == "ready" and entry.expiresAt > now then
@@ -1251,7 +1329,19 @@ local function cachedReady(key, now)
     return nil
   end
   local result = loadDiskResult(key, now)
-  return if result ~= nil and result.status == "ready" then result else nil
+  if result ~= nil and result.status == "ready" then
+    return result
+  end
+  if player ~= nil then
+    local matchKey = findDiskMatch(key, player, now)
+    if matchKey ~= nil and matchKey ~= key then
+      local matched = loadDiskResult(matchKey, now)
+      if matched ~= nil and matched.status == "ready" then
+        return matched
+      end
+    end
+  end
+  return nil
 end
 
 -- Looks up lyrics for the player's track and calls `callback(result, retryAt)`, now or when the lookup completes.
@@ -1282,7 +1372,7 @@ local function request(player, callback)
     and last.trackId == player.trackId
     and catalog.titleContinues(last.title, player.title)
   then
-    local kept = cachedReady(last.key, now)
+    local kept = cachedReady(last.key, now, player)
     if kept ~= nil then
       callback(kept, math.huge)
       return
@@ -1323,6 +1413,15 @@ local function request(player, callback)
   entryCount += 1
 
   local cached, record = loadDiskResult(key, now)
+  if cached == nil or cached.status ~= "ready" then
+    local matchKey = findDiskMatch(key, player, now)
+    if matchKey ~= nil and matchKey ~= key then
+      local matched, matchedRecord = loadDiskResult(matchKey, now)
+      if matched ~= nil and matched.status == "ready" then
+        cached, record = matched, matchedRecord
+      end
+    end
+  end
   if
     cached ~= nil
     and not (cached.status ~= "ready" and meaningfulMetadataChanged({ album = record.album, durationMs = record.durationMs }, rawTrack))
@@ -1406,7 +1505,7 @@ local function linesForState(result, translations, romanizations)
 end
 
 local function publish(player, hasTrack)
-  local result = if hasTrack then (manualResults[subject.requestKey] or subject.result) else nil
+  local result = if hasTrack then (manualResultFor(subject.requestKey, player) or subject.result) else nil
   local translations = nil
   local romanizations = nil
   local translationStatus = "disabled"
@@ -1491,14 +1590,14 @@ local function processControlRequests(player)
     local applied = setTrackOffset(player, target, noctalia.nowMs())
     noctalia.osd.show("clock", `Offset {applied} ms`)
   elseif request.action == "translate" then
-    local result = manualResults[subject.requestKey] or subject.result
+    local result = manualResultFor(subject.requestKey, player) or subject.result
     if result ~= nil and result.status == "ready" and #result.lines > 0 then
       translate.resetFailures()
       requestedTranslationKey = subject.requestKey
       noctalia.osd.show("language", noctalia.tr("panel.translation.loading"))
     end
   elseif request.action == "retranslate" then
-    local result = manualResults[subject.requestKey] or subject.result
+    local result = manualResultFor(subject.requestKey, player) or subject.result
     if result ~= nil and result.status == "ready" and #result.lines > 0 then
       local texts = table.create(#result.lines)
       for i, line in ipairs(result.lines) do
@@ -1862,8 +1961,8 @@ end
 -- example on a hot reload). Spread it over the first few update ticks so each
 -- callback stays within budget.
 local INIT_TICK_MS = 16
-local INIT_LOAD_STEPS = 6
-local DISK_LOAD_BATCH = 12
+local INIT_LOAD_STEPS = 7
+local DISK_LOAD_BATCH = 8
 local initStep = 0
 
 local function runInitStep()
@@ -1881,6 +1980,8 @@ local function runInitStep()
     translate.warmHash()
   elseif initStep == 5 then
     translate.warmPrompt()
+  elseif initStep == 6 then
+    translate.warmKeys()
   end
   initStep += 1
 end

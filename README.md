@@ -291,6 +291,12 @@ providers from the official lyrics service. Results are cached in
 `<pluginDataDir>/offsets.json`, and lyrics chosen from the search panel are
 stored in `<pluginDataDir>/manual.json`.
 
+Cache, manual selections and translations are reused across plays even when the
+player reports the same song with another `trackId` or a decorated/translated
+title: the service matches the normalized title, artist and (when available)
+duration. A cached manual selection or translation therefore still applies the
+next time the same song is played under a different queue entry.
+
 The service keeps the official `noctalia/lyrics` IPC commands, addressed to
 this plugin:
 

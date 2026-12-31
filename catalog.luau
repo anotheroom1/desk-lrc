@@ -306,6 +306,101 @@ function M.titleContinues(previous, current)
   return text.equal(before, after) or (#after >= #before + MIN_DECORATION_WORDS and contains(after, before))
 end
 
+-- Song identity used for cross-key cache reuse. Title tokens and the compact artist
+-- key are prepared once and reused when scanning cache entries.
+function M.makeIdentity(title, artist, durationMs)
+  title = if type(title) == "string" then title else ""
+  artist = if type(artist) == "string" then artist else ""
+  return {
+    title = title,
+    artist = artist,
+    durationMs = tonumber(durationMs) or 0,
+    titleTokens = tokens(title),
+    artistKey = text.matchKey(artist),
+  }
+end
+
+-- Decode the JSON track key written by the service: [busName, trackId, title, artists].
+function M.trackIdentityFromKey(key)
+  if type(key) ~= "string" or key == "" then
+    return nil
+  end
+  local decoded = noctalia.json.decode(key)
+  if type(decoded) ~= "table" then
+    return nil
+  end
+  local artists = if type(decoded[4]) == "table" then table.concat(decoded[4], ", ") else ""
+  return M.makeIdentity(decoded[3], artists, 0)
+end
+
+-- Score two song identities for cache reuse. Titles may differ by decorations/translations
+-- (e.g. "Brain Rot" vs "ブレインロット - Brain Rot"), and durations may be off by a music-video
+-- intro/outro. Returns nil when the identities are not the same song.
+function M.songScore(wanted, candidate)
+  if type(wanted) ~= "table" or type(candidate) ~= "table" then
+    return nil
+  end
+  local wantedTitle = wanted.titleTokens or tokens(wanted.title or "")
+  local candidateTitle = candidate.titleTokens or tokens(candidate.title or "")
+  if #wantedTitle == 0 or #candidateTitle == 0 then
+    return nil
+  end
+  local titleScore
+  local titleExtra
+  if text.equal(wantedTitle, candidateTitle) then
+    titleScore = 3
+    titleExtra = 0
+  elseif #wantedTitle <= #candidateTitle and contains(candidateTitle, wantedTitle) then
+    if #wantedTitle < 2 then
+      return nil
+    end
+    titleScore = 2
+    titleExtra = #candidateTitle - #wantedTitle
+  elseif #candidateTitle <= #wantedTitle and contains(wantedTitle, candidateTitle) then
+    if #candidateTitle < 2 then
+      return nil
+    end
+    titleScore = 2
+    titleExtra = #wantedTitle - #candidateTitle
+  else
+    return nil
+  end
+
+  local wantedArtist = wanted.artistKey or text.matchKey(wanted.artist or "")
+  local candidateArtist = candidate.artistKey or text.matchKey(candidate.artist or "")
+  local artistScore
+  if wantedArtist == "" or candidateArtist == "" then
+    if titleScore < 3 then
+      return nil
+    end
+    artistScore = 0
+  elseif wantedArtist == candidateArtist then
+    artistScore = 2
+  elseif
+    string.find(wantedArtist, candidateArtist, 1, true) ~= nil
+    or string.find(candidateArtist, wantedArtist, 1, true) ~= nil
+  then
+    artistScore = 1
+  else
+    return nil
+  end
+
+  local wantedDuration = tonumber(wanted.durationMs) or 0
+  local candidateDuration = tonumber(candidate.durationMs) or 0
+  local durationPenalty = LOOSE_DURATION_MS
+  if wantedDuration > 0 and candidateDuration > 0 then
+    local difference = math.abs(wantedDuration - candidateDuration)
+    if difference > LOOSE_DURATION_MS then
+      return nil
+    end
+    durationPenalty = difference
+  end
+  return titleScore * 1000000
+    + artistScore * 100000
+    + (10 - math.min(titleExtra, 9)) * 1000
+    - math.min(durationPenalty, 999)
+end
+
 -- Scores `candidate` against messy player metadata, or nil when it is not the same song.
 function M.scoreTrack(wanted, candidate)
   local wantedTitle = tokens(wanted.title)
