@@ -502,7 +502,78 @@ local function parseTranslations(responseBody, count, wantRomanize)
   return nil, nil, false
 end
 
-local function buildRequestBody(cfg, texts)
+local function parseRomanizations(responseBody, count)
+  local content = extractContent(responseBody)
+  if type(content) ~= "string" then
+    return nil
+  end
+  local parsed = noctalia.json.decode(content)
+  if type(parsed) == "table" then
+    if type(parsed.romanizations) == "table" then
+      return stringsFrom(parsed.romanizations, count)
+    end
+    if #parsed > 0 then
+      return stringsFrom(parsed, count)
+    end
+    return nil
+  end
+  local withoutFences = content
+  if string.find(content, "```", 1, true) ~= nil then
+    withoutFences = string.gsub(content, "```[%w_%-]*", "")
+    withoutFences = string.gsub(withoutFences, "```", "")
+  end
+  withoutFences = noctalia.string.trim(withoutFences)
+  local bracket = nil
+  if string.sub(withoutFences, 1, 1) == "[" then
+    bracket = 1
+  else
+    local keyPos = string.find(withoutFences, '"romanizations"', 1, true)
+    if keyPos ~= nil then
+      bracket = string.find(withoutFences, "[", keyPos, true)
+    end
+  end
+  if bracket ~= nil then
+    local source = stringsFromBracket(withoutFences, bracket)
+    if #source > 0 then
+      local result = {}
+      for i = 1, count do
+        result[i] = source[i] or ""
+      end
+      return result
+    end
+  end
+  return nil
+end
+
+local function buildRequestBody(cfg, texts, mode)
+  if mode == "romanization" then
+    local prompt = "Romanize the following lyric lines into Latin script. Do NOT translate them. "
+      .. "For a line containing characters from any of these languages: "
+      .. cfg.romanizationLanguages
+      .. ", return a non-empty romanization using standard Hepburn, Revised Romanization, Hanyu Pinyin or standard transliteration. "
+      .. "For a mixed line keep the Latin words unchanged and romanize only the non-Latin part. "
+      .. "Return an empty string only when the line contains no characters from those languages. "
+      .. "Return ONLY a JSON array of strings with exactly "
+      .. #texts
+      .. " items, in the same order as the input."
+    local payload = {
+      model = cfg.model,
+      messages = {
+        { role = "system", content = prompt },
+        { role = "user", content = noctalia.json.encode(texts) },
+      },
+      temperature = 0.2,
+    }
+    local effort = cfg.reasoningEffort
+    if effort == "" and string.find(string.lower(cfg.model), "gpt-oss", 1, true) ~= nil then
+      effort = "low"
+    end
+    if effort ~= "" then
+      payload.reasoning_effort = effort
+    end
+    return noctalia.json.encode(payload)
+  end
+
   local formatInstruction
   if cfg.romanize then
     formatInstruction = ' Return ONLY a JSON object with keys "translations" and "romanizations"; each value must be an array of strings with exactly '
@@ -739,8 +810,8 @@ local function logParseFailure(responseBody)
   end
 end
 
-local function startHttp(key, cfg, texts, indices)
-  local requestBody = buildRequestBody(cfg, texts)
+local function startHttp(key, cfg, texts, indices, mode)
+  local requestBody = buildRequestBody(cfg, texts, mode)
   if requestBody == nil then
     return false
   end
@@ -773,7 +844,13 @@ local function startHttp(key, cfg, texts, indices)
       return
     end
     -- Keep inFlight[key] set until M.pump parses and stores the response.
-    pendingResponses[key] = { cfg = cfg, texts = texts, indices = indices, body = response.body }
+    pendingResponses[key] = {
+      cfg = cfg,
+      texts = texts,
+      indices = indices,
+      mode = mode or "both",
+      body = response.body,
+    }
     -- Wake the service's translate_work watcher so parsing runs in its own
     -- callback with a full CPU budget.
     workTick += 1
@@ -785,7 +862,13 @@ end
 -- separate state-watch callback (M.finish) so each stage gets its own 25 ms CPU
 -- budget.
 local function processResponse(key, pending)
-  local lines, romanizations = parseTranslations(pending.body, #pending.texts, pending.cfg.romanize)
+  local lines, romanizations
+  if pending.mode == "romanization" then
+    romanizations = parseRomanizations(pending.body, #pending.texts)
+    lines = if romanizations ~= nil then {} else nil
+  else
+    lines, romanizations = parseTranslations(pending.body, #pending.texts, pending.cfg.romanize)
+  end
   if lines == nil then
     failedUntil[key] = noctalia.nowMs() + RETRY_MS
     jobs[key] = nil
@@ -903,8 +986,15 @@ local function finishResponse(key, parsedResponse)
     table.insert(nextTexts, job.texts[index])
   end
 
+  local needsTranslation = false
+  for _, index in ipairs(nextIndices) do
+    if translationIsMissing(job.texts[index] or "", job.translations[index] or "") then
+      needsTranslation = true
+      break
+    end
+  end
   job.retries += 1
-  local accepted = startHttp(key, cfg, nextTexts, nextIndices)
+  local accepted = startHttp(key, cfg, nextTexts, nextIndices, if needsTranslation then "both" else "romanization")
   if not accepted then
     jobs[key] = nil
     inFlight[key] = nil
@@ -1122,7 +1212,14 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
       table.insert(nextIndices, index)
       table.insert(nextTexts, texts[index])
     end
-    accepted = startHttp(key, cfg, nextTexts, nextIndices)
+    local needsTranslation = false
+    for _, index in ipairs(nextIndices) do
+      if translationIsMissing(texts[index] or "", job.translations[index] or "") then
+        needsTranslation = true
+        break
+      end
+    end
+    accepted = startHttp(key, cfg, nextTexts, nextIndices, if needsTranslation then "both" else "romanization")
   end
   if not accepted then
     jobs[key] = nil

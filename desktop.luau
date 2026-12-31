@@ -671,6 +671,11 @@ local function refresh()
   local extraGap = math.max(0, elementCount - 1) * elementGap
   if hasRomanization and translationRowHeight > 0 then
     extraGap += translationGap
+    if translationGap > 0 then
+      -- An explicit spacer is inserted between romanization and translation,
+      -- which adds one more column gap.
+      extraGap += elementGap
+    end
   end
   local rowHeight = primaryRowHeight
     + (if hasRomanization then romanizationRowHeight else 0)
