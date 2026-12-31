@@ -629,6 +629,7 @@ local function refresh()
   local maxRomanizationLines = 1
   local maxTranslationLines = 1
   local hasRomanization = false
+  local hasTranslation = false
   if ready then
     for slot = 1, VISIBLE_LINES do
       local lineIndex = if plainMode then slot else base + slot - activeSlot
@@ -651,7 +652,8 @@ local function refresh()
             estimateLineCount(romanization, ROMANIZATION_FONT_SIZE * MAX_LINE_SCALE, TEXT_WIDTH)
           )
         end
-        if TRANSLATION_MODE == "below" and showTranslationEffective then
+        if TRANSLATION_MODE == "below" and showTranslationEffective and translation ~= "" then
+          hasTranslation = true
           maxTranslationLines = math.max(
             maxTranslationLines,
             estimateLineCount(translation, TRANSLATION_FONT_SIZE * MAX_LINE_SCALE, TEXT_WIDTH)
@@ -667,7 +669,7 @@ local function refresh()
   maxTranslationLines = math.min(MAX_LINES, maxTranslationLines)
   local primaryRowHeight = PRIMARY_HEIGHT * maxPrimaryLines
   local romanizationRowHeight = ROMANIZATION_HEIGHT * maxRomanizationLines
-  local translationRowHeight = if TRANSLATION_MODE == "below" and showTranslationEffective
+  local translationRowHeight = if TRANSLATION_MODE == "below" and showTranslationEffective and hasTranslation
     then TRANSLATION_HEIGHT * maxTranslationLines
     else 0
   local elementCount = 1
@@ -767,7 +769,7 @@ local function refresh()
             )
           )
         end
-        if showTranslationEffective then
+        if hasTranslation then
           if hasSlotRomanization and translationGap > 0 then
             table.insert(cellChildren, ui.column({
               key = "translation-gap",

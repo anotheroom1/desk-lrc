@@ -517,6 +517,8 @@ end
 
 local manualPath = nil
 local manualResults = {} -- track key -> result
+local manualIdentityCache = {}
+local manualFallbackCache = {}
 
 local function loadManual()
   local dir = noctalia.pluginDataDir()
@@ -570,9 +572,6 @@ local function saveManual()
     noctalia.log(`desk-lrc: cannot save manual lyrics: {err}`)
   end
 end
-
-local manualIdentityCache = {}
-local manualFallbackCache = {}
 
 local function setManualResult(key, result)
   if type(key) ~= "string" or key == "" or result == nil then
@@ -1492,12 +1491,16 @@ local function linesForState(result, translations, romanizations)
         romanization = romanizationHelper.clean(line.text or "", raw)
       end
     end
+    local translation = if translations ~= nil then (translations[i] or "") else ""
+    if translation ~= "" and translate.isTargetLanguage(line.text or "") then
+      translation = ""
+    end
     lines[i] = {
       timeMs = line.timeMs,
       endMs = line.endMs,
       text = line.text,
       words = line.words,
-      translation = if translations ~= nil then (translations[i] or "") else "",
+      translation = translation,
       romanization = romanization,
     }
   end
@@ -1956,12 +1959,16 @@ local function poll()
   publish(player, hasTrack)
 end
 
--- Loading the on-disk caches and translation data can take longer than
--- Noctalia's 25 ms script-callback budget when done in the top-level chunk (for
--- example on a hot reload). Spread it over the first few update ticks so each
--- callback stays within budget.
+-- The top-level load gets the larger load budget; manual.json is a single JSON
+-- document and cannot be time-sliced, so decode it here instead of inside a
+-- 25 ms update callback.
+loadManual()
+
+-- Loading the remaining on-disk caches and translation data can still take
+-- longer than Noctalia's 25 ms script-callback budget, so spread it over the
+-- first few update ticks.
 local INIT_TICK_MS = 16
-local INIT_LOAD_STEPS = 7
+local INIT_LOAD_STEPS = 6
 local DISK_LOAD_BATCH = 8
 local initStep = 0
 
@@ -1973,15 +1980,15 @@ local function runInitStep()
   elseif initStep == 1 then
     loadOffsets()
   elseif initStep == 2 then
-    loadManual()
-  elseif initStep == 3 then
     translate.preload()
-  elseif initStep == 4 then
+  elseif initStep == 3 then
     translate.warmHash()
-  elseif initStep == 5 then
+  elseif initStep == 4 then
     translate.warmPrompt()
-  elseif initStep == 6 then
-    translate.warmKeys()
+  elseif initStep == 5 then
+    if not translate.warmKeysStep(8) then
+      return
+    end
   end
   initStep += 1
 end
@@ -2049,6 +2056,24 @@ function onIpc(event, payload)
         offset = formatOffset(trackOffset(player)),
       })
     )
+  elseif event == "translate" or event == "retranslate" then
+    local result = manualResultFor(subject.requestKey, player) or subject.result
+    if result ~= nil and result.status == "ready" and #result.lines > 0 then
+      if event == "retranslate" then
+        local texts = table.create(#result.lines)
+        for i, line in ipairs(result.lines) do
+          texts[i] = line.text or ""
+        end
+        translate.invalidate(subject.requestKey, texts)
+      end
+      translate.resetFailures()
+      requestedTranslationKey = subject.requestKey
+      noctalia.osd.show(
+        if event == "retranslate" then "refresh" else "language",
+        noctalia.tr("panel.translation.loading")
+      )
+      poll()
+    end
   else
     noctalia.notifyError(noctalia.tr("ipc.title"), noctalia.tr("ipc.unknown", { event = event }))
   end
@@ -2083,4 +2108,7 @@ noctalia.state.watch("translate_finish", function(_value)
 end)
 noctalia.state.watch("translate_flush", function(_value)
   translate.flush()
+end)
+noctalia.state.watch("translate_write", function(_value)
+  translate.write()
 end)

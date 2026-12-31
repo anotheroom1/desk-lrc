@@ -205,8 +205,8 @@ Plugin-level settings (Settings → Plugins → gear on **Desk LRC**):
 | `ai_api_key` | `string` (secret) | empty | Bearer token. Leave empty for local endpoints that do not require one. |
 | `ai_model` | `string` | `gpt-4o-mini` | Model name sent to the endpoint. |
 | `ai_prompt` | `string` | empty | Optional custom system prompt. Placeholders: `{language}`, `{count}`. Empty uses the built-in prompt. The required JSON output instruction is always appended. |
-| `ai_reasoning_effort` | `string` | empty | Optional `reasoning_effort` sent to reasoning models (`low`, `medium`, `high`). Empty means automatic: `low` for model names containing `gpt-oss`, omitted otherwise. |
-| `ai_romanization` | `bool` | `true` | Ask the AI to also romanize lines in the configured romanization languages in the same request and show them between original and translation. |
+| `ai_reasoning_effort` | `string` | empty | Optional `reasoning_effort` sent to reasoning models (`none`, `minimal`, `low`, `medium`, `high`). Empty means automatic: `low` for model names containing `gpt-oss`, `none` for `:free` models on OpenRouter, omitted otherwise. |
+| `ai_romanization` | `bool` | `true` | Ask the AI to romanize lines in the configured romanization languages and show them between original and translation. |
 | `romanization_languages` | `string_list` | Japanese, Korean, Chinese, Arabic, Hindi, Punjabi, Thai, Russian, Ukrainian, Serbian, Bulgarian, Belarusian, Kyrgyz, Macedonian | Languages that get romanization. Lines in other languages/scripts (including Latin-script lyrics) get no romanization and the extra row is not reserved when none of the lyrics has one. |
 
 Translations are cached per track, target language, model, prompt,
@@ -219,14 +219,18 @@ lyrics unchanged.
 
 If the AI response is truncated (for example `finish_reason = content_filter`
 or a long response), the parser keeps every complete line that arrived and then
-requests the missing lines automatically in smaller chunks (starting at 8 lines,
-halving on a chunk that makes no progress, up to 12 retry requests). The cache
+requests the missing lines automatically in smaller chunks (starting at 8 lines
+for translations and up to 24 lines for romanization, halving on a chunk that
+makes no progress, up to 24 retry requests). The cache
 is updated after every chunk, so the widget shows the translation/romanization
 as it fills in. A line that keeps failing is skipped, and the record is marked
 `partial` so pressing **Translate** again retries only the missing lines. A
 translation identical to the original line (other than short vocalizations
 like "ooh" or "la la") is treated as missing and retried, so English lines are
-translated too. The control panel can toggle translation and change the target
+translated too. Lines already in the target language (detected for Indonesian
+and English from common words/affixes, and for other languages by script) are
+not sent for translation and do not show a duplicate translation row. The
+control panel can toggle translation and change the target
 language at runtime without editing the settings file.
 
 Privacy: when enabled, the lyric text of the playing track (and the configured
@@ -238,13 +242,15 @@ cached translations still display.
 
 Romanization follows the layout of Metrolist's lyric view: each lyric can show
 the original text, then a romanized line, then the translation. When
-`ai_romanization` is on, the translation request asks for a JSON object with
-`translations` and `romanizations` arrays, so only one request is made per track.
-The prompt lists the configured `romanization_languages` and instructs the model
-to return an empty string for every line outside those languages (for example
-English or Indonesian lines get no romanization). The desktop widget only
-reserves the romanization row when at least one line in the current lyrics has
-one.
+`ai_romanization` is on, the translation is requested first as a JSON array of
+translated lines; the romanization is then requested separately in bounded
+chunks of lines that need it (up to 24 lines per request) as a JSON array of
+romanized strings. Identical lyric lines share one canonical romanization so a
+repeated chorus stays aligned with the original. The prompt lists the configured
+`romanization_languages` and instructs the model to return an empty string for
+every line outside those languages (for example English or Indonesian lines get
+no romanization). The desktop widget only reserves the romanization row when at
+least one line in the current lyrics has one.
 
 ### Google Gemini
 
@@ -305,6 +311,8 @@ noctalia msg plugin anotheroom/desk-lrc:service all offset -250
 noctalia msg plugin anotheroom/desk-lrc:service all offset +250
 noctalia msg plugin anotheroom/desk-lrc:service all offset reset
 noctalia msg plugin anotheroom/desk-lrc:service all status
+noctalia msg plugin anotheroom/desk-lrc:service all translate
+noctalia msg plugin anotheroom/desk-lrc:service all retranslate
 ```
 
 ## Differences from the QML widget
