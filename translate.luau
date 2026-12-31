@@ -12,6 +12,7 @@
 local catalog = require("./catalog.luau")
 local language = require("./language.luau")
 local romanization = require("./romanization.luau")
+local work = require("./work.luau")
 
 local M = {}
 
@@ -585,14 +586,21 @@ local function encodeChatPayload(cfg, prompt, texts)
   local effort = cfg.reasoningEffort
   if effort == "" then
     local lowerModel = string.lower(cfg.model)
+    local lowerBaseUrl = string.lower(cfg.baseUrl or "")
     if string.find(lowerModel, "gpt-oss", 1, true) ~= nil then
       effort = "low"
     elseif
-      string.find(string.lower(cfg.baseUrl or ""), "openrouter.ai", 1, true) ~= nil
+      string.find(lowerBaseUrl, "openrouter.ai", 1, true) ~= nil
       and (string.find(lowerModel, ":free", 1, true) ~= nil or lowerModel == "openrouter/free")
     then
       -- Free OpenRouter reasoning models can spend more than Noctalia's 30 s
       -- HTTP timeout thinking; translation needs no chain of thought.
+      effort = "none"
+    elseif
+      string.find(lowerBaseUrl, "googleapis.com", 1, true) ~= nil
+      and string.find(lowerModel, "gemini", 1, true) ~= nil
+    then
+      -- Gemini direct also thinks by default and can exceed the HTTP timeout.
       effort = "none"
     end
   end
@@ -779,6 +787,9 @@ end
 local function missingIndices(job)
   local missing = {}
   for i = 1, #job.texts do
+    if i % 16 == 0 then
+      work.checkpoint()
+    end
     if lyricNeeds(job, i) then
       table.insert(missing, i)
     end
@@ -985,6 +996,9 @@ local function finishResponse(key, parsedResponse)
   local missingBefore = if indices ~= nil then #missingIndices(job) else 0
 
   for i = 1, #texts do
+    if i % 8 == 0 then
+      work.checkpoint()
+    end
     local absolute = if indices == nil then i else indices[i]
     local skipTranslation = job.skipTranslation[absolute] == true
     local value = if cfg.romanize and romanizations ~= nil then (romanizations[i] or "") else ""
@@ -1324,10 +1338,6 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
       else ""
     job.nonLatin[i] = romanization.hasNonLatinLetter(texts[i])
   end
-  jobs[key] = job
-  inFlight[key] = true
-  inFlightAt[key] = now
-
   -- Translate first; romanization is requested in dedicated, bounded chunks
   -- after the translations land so repeated lines cannot knock them out of
   -- sync. Lines already in the target language are skipped entirely.
@@ -1344,8 +1354,6 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
   local source = if useTranslation then translationIndices else romanizationIndices
   local limit = if useTranslation then (if seed == nil then #source else job.chunkSize) else job.romanizationChunkSize
   if #source == 0 then
-    jobs[key] = nil
-    inFlight[key] = nil
     return job.translations, "ready", key .. "#" .. tostring(cacheVersion), job.romanizations
   end
   local nextIndices = {}
@@ -1360,6 +1368,9 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
       job.equalRetried[index] = true
     end
   end
+  jobs[key] = job
+  inFlight[key] = true
+  inFlightAt[key] = now
   local accepted = startHttp(
     key,
     cfg,
@@ -1435,21 +1446,51 @@ function M.pump()
 end
 
 -- Merge at most one parsed response per call (stage 2, own CPU budget).
+local finishTask = nil
+local finishKeys = nil
+local finishIndex = 1
+
 function M.finish()
-  for key, parsedResponse in pairs(parsedResponses) do
-    parsedResponses[key] = nil
-    local ok, err = pcall(finishResponse, key, parsedResponse)
-    if not ok then
-      inFlight[key] = nil
-      inFlightAt[key] = nil
-      jobs[key] = nil
-      failedUntil[key] = noctalia.nowMs() + RETRY_MS
-      noctalia.log("desk-lrc: translation processing failed: " .. tostring(err))
-      notifyTranslationError(noctalia.tr("notify.processing_failed", { message = tostring(err) }))
+  if finishTask == nil then
+    finishKeys = {}
+    for key in pairs(parsedResponses) do
+      table.insert(finishKeys, key)
     end
-    return next(parsedResponses) ~= nil
+    if #finishKeys == 0 then
+      return false
+    end
+    finishIndex = 1
+    finishTask = coroutine.create(function()
+      while finishIndex <= #finishKeys do
+        local key = finishKeys[finishIndex]
+        finishIndex += 1
+        local parsedResponse = parsedResponses[key]
+        parsedResponses[key] = nil
+        if parsedResponse ~= nil then
+          local ok, err = pcall(finishResponse, key, parsedResponse)
+          if not ok then
+            inFlight[key] = nil
+            inFlightAt[key] = nil
+            jobs[key] = nil
+            failedUntil[key] = noctalia.nowMs() + RETRY_MS
+            noctalia.log("desk-lrc: translation processing failed: " .. tostring(err))
+            notifyTranslationError(noctalia.tr("notify.processing_failed", { message = tostring(err) }))
+          end
+        end
+        work.checkpoint()
+      end
+    end)
   end
-  return false
+  local ok, err = work.resume(finishTask)
+  if ok and coroutine.status(finishTask) == "suspended" then
+    return true
+  end
+  finishTask = nil
+  finishKeys = nil
+  if not ok then
+    noctalia.log("desk-lrc: translation processing failed: " .. tostring(err))
+  end
+  return next(parsedResponses) ~= nil
 end
 
 -- Persist pending cache changes. Encoding and writing run in separate

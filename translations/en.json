@@ -94,7 +94,7 @@
       "label": "AI Prompt"
     },
     "ai_reasoning_effort": {
-      "description": "Optional reasoning effort for reasoning models: none, minimal, low, medium or high. Empty = automatic (low for gpt-oss models, none for :free OpenRouter models, omitted otherwise).",
+      "description": "Optional reasoning effort for reasoning models: none, minimal, low, medium or high. Empty = automatic (low for gpt-oss models, none for :free OpenRouter models and Gemini on googleapis.com, omitted otherwise).",
       "label": "AI Reasoning Effort"
     },
     "ai_romanization": {

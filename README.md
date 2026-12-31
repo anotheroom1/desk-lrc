@@ -205,7 +205,7 @@ Plugin-level settings (Settings → Plugins → gear on **Desk LRC**):
 | `ai_api_key` | `string` (secret) | empty | Bearer token. Leave empty for local endpoints that do not require one. |
 | `ai_model` | `string` | `gpt-4o-mini` | Model name sent to the endpoint. |
 | `ai_prompt` | `string` | empty | Optional custom system prompt. Placeholders: `{language}`, `{count}`. Empty uses the built-in prompt. The required JSON output instruction is always appended. |
-| `ai_reasoning_effort` | `string` | empty | Optional `reasoning_effort` sent to reasoning models (`none`, `minimal`, `low`, `medium`, `high`). Empty means automatic: `low` for model names containing `gpt-oss`, `none` for `:free` models on OpenRouter, omitted otherwise. |
+| `ai_reasoning_effort` | `string` | empty | Optional `reasoning_effort` sent to reasoning models (`none`, `minimal`, `low`, `medium`, `high`). Empty means automatic: `low` for model names containing `gpt-oss`, `none` for `:free` models on OpenRouter and Gemini models on `googleapis.com`, omitted otherwise. |
 | `ai_romanization` | `bool` | `true` | Ask the AI to romanize lines in the configured romanization languages and show them between original and translation. |
 | `romanization_languages` | `string_list` | Japanese, Korean, Chinese, Arabic, Hindi, Punjabi, Thai, Russian, Ukrainian, Serbian, Bulgarian, Belarusian, Kyrgyz, Macedonian | Languages that get romanization. Lines in other languages/scripts (including Latin-script lyrics) get no romanization and the extra row is not reserved when none of the lyrics has one. |
 
