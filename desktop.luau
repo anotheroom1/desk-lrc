@@ -27,9 +27,15 @@ local function charWidthFactor(cp)
     return 0.68
   end
   if cp >= 65 and cp <= 90 then
+    if cp == 77 or cp == 87 then -- M, W
+      return 0.95
+    end
     return 0.68
   end
   if cp >= 97 and cp <= 122 then
+    if cp == 109 or cp == 119 then -- m, w
+      return 0.9
+    end
     return 0.55
   end
   if cp >= 48 and cp <= 57 then
@@ -76,7 +82,10 @@ local function estimateLineCount(text, fontSize, availableWidth)
     i += step
   end
   local available = math.max(1, (availableWidth or 1) - 8)
-  local lines = math.ceil((units * fontSize * 1.08) / available)
+  -- Keep a small safety margin, but not so much that a line which fits on one
+  -- row reserves an empty second row (that showed up as a blank gap between the
+  -- original lyric and its romanization/translation).
+  local lines = math.ceil((units * fontSize * 1.02) / available)
   return math.max(1, lines + newlineCount)
 end
 

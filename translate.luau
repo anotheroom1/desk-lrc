@@ -136,7 +136,7 @@ end
 -- Cache the prompt with {language}/{count} substituted. Build request bodies
 -- only when an HTTP request starts, but retries can rebuild the same prompt
 -- repeatedly; keep the last rendered variants to avoid rescanning the template.
-local promptCache = { raw = nil, language = nil, base = nil, count = nil, full = nil }
+local promptCache = { raw = nil, language = nil, base = nil, segments = nil, count = nil, full = nil }
 
 local function promptBase(raw, language)
   if promptCache.raw == raw and promptCache.language == language and promptCache.base ~= nil then
@@ -148,9 +148,23 @@ local function promptBase(raw, language)
       return language
     end)
   end
+  -- Split on {count} once; changing the line count then only concatenates
+  -- precomputed pieces instead of rescanning the whole multi-kilobyte prompt.
+  local segments = {}
+  local pos = 1
+  while true do
+    local at = string.find(base, "{count}", pos, true)
+    if at == nil then
+      table.insert(segments, string.sub(base, pos))
+      break
+    end
+    table.insert(segments, string.sub(base, pos, at - 1))
+    pos = at + 7
+  end
   promptCache.raw = raw
   promptCache.language = language
   promptCache.base = base
+  promptCache.segments = segments
   promptCache.count = nil
   promptCache.full = nil
   return base
@@ -161,9 +175,20 @@ local function promptForRequest(raw, language, count)
   if promptCache.count == count and promptCache.full ~= nil then
     return promptCache.full
   end
-  local full = base
-  if string.find(full, "{count}", 1, true) ~= nil then
-    full = string.gsub(full, "{count}", tostring(count))
+  local full
+  local segments = promptCache.segments
+  if #segments == 1 then
+    full = base
+  else
+    local parts = {}
+    local value = tostring(count)
+    for i = 1, #segments do
+      parts[#parts + 1] = segments[i]
+      if i < #segments then
+        parts[#parts + 1] = value
+      end
+    end
+    full = table.concat(parts)
   end
   promptCache.count = count
   promptCache.full = full
@@ -717,16 +742,6 @@ local function missingIndices(job)
   return missing
 end
 
-local function retryableIndices(job)
-  local retryable = {}
-  for _, index in ipairs(missingIndices(job)) do
-    if not job.givenUp[index] then
-      table.insert(retryable, index)
-    end
-  end
-  return retryable
-end
-
 local function storeJob(key, job, partial)
   store(key, {
     savedAt = noctalia.nowMs(),
@@ -915,7 +930,7 @@ local function finishResponse(key, parsedResponse)
     jobs[key] = job
   end
 
-  local missingBefore = #missingIndices(job)
+  local missingBefore = if indices ~= nil then #missingIndices(job) else 0
 
   for i = 1, #texts do
     local absolute = if indices == nil then i else indices[i]
@@ -967,7 +982,12 @@ local function finishResponse(key, parsedResponse)
     end
   end
 
-  local retryable = retryableIndices(job)
+  local retryable = {}
+  for _, index in ipairs(missing) do
+    if not job.givenUp[index] then
+      table.insert(retryable, index)
+    end
+  end
   if #retryable == 0 or job.retries >= MAX_RETRY_REQUESTS then
     jobs[key] = nil
     inFlight[key] = nil
