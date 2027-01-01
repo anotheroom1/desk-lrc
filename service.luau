@@ -558,23 +558,49 @@ local function loadManual()
       end
     end
   end
-  -- New selections are written one small file per track so saving a selection
-  -- does not re-encode the whole manual.json (which can exceed 25 ms).
-  local files = noctalia.listDir(manualDir)
-  if type(files) == "table" then
-    for _, name in ipairs(files) do
-      if type(name) == "string" and string.sub(name, -5) == ".json" then
-        local overlayBody = noctalia.readFile(manualDir .. "/" .. name)
-        local overlay = if overlayBody ~= nil then noctalia.json.decode(overlayBody) else nil
-        if type(overlay) == "table" and type(overlay.key) == "string" then
-          local result = resultFromManualRecord(overlay.result)
-          if result ~= nil then
-            manualResults[overlay.key] = result
-          end
+end
+
+-- New selections are written one small file per track. Load them in small batches
+-- during staged init so a big manual/
+-- directory never exceeds a callback CPU budget.
+local manualOverlayFiles = nil
+local manualOverlayIndex = 1
+
+local function loadManualOverlayStep(limit)
+  if manualDir == nil then
+    return true
+  end
+  if manualOverlayFiles == nil then
+    manualOverlayFiles = {}
+    local files = noctalia.listDir(manualDir)
+    if type(files) == "table" then
+      for _, name in ipairs(files) do
+        if type(name) == "string" and string.sub(name, -5) == ".json" then
+          table.insert(manualOverlayFiles, name)
         end
       end
     end
+    manualOverlayIndex = 1
   end
+  local stop = math.min(#manualOverlayFiles, manualOverlayIndex + (limit or 3) - 1)
+  for i = manualOverlayIndex, stop do
+    local name = manualOverlayFiles[i]
+    local overlayBody = noctalia.readFile(manualDir .. "/" .. name)
+    local overlay = if overlayBody ~= nil then noctalia.json.decode(overlayBody) else nil
+    if type(overlay) == "table" and type(overlay.key) == "string" then
+      local result = resultFromManualRecord(overlay.result)
+      if result ~= nil then
+        manualResults[overlay.key] = result
+      end
+    end
+  end
+  manualOverlayIndex = stop + 1
+  if manualOverlayIndex > #manualOverlayFiles then
+    manualOverlayFiles = nil
+    manualOverlayIndex = 1
+    return true
+  end
+  return false
 end
 
 local function manualFileName(key)
@@ -2057,9 +2083,17 @@ loadManual()
 local INIT_TICK_MS = 16
 local INIT_LOAD_STEPS = 6
 local DISK_LOAD_BATCH = 8
+local MANUAL_OVERLAY_BATCH = 3
 local initStep = 0
+local manualOverlaysDone = false
 
 local function runInitStep()
+  if not manualOverlaysDone then
+    if not loadManualOverlayStep(MANUAL_OVERLAY_BATCH) then
+      return
+    end
+    manualOverlaysDone = true
+  end
   if initStep == 0 then
     if not loadDiskStep(DISK_LOAD_BATCH) then
       return

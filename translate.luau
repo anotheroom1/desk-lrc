@@ -637,12 +637,12 @@ local function buildRequestBody(cfg, texts, mode)
   end
   if mode == "romanization" then
     local prompt = "Romanize the lyric lines into Latin script. Follow these rules strictly:\n"
-      .. "1. Do NOT translate. The romanization must represent the pronunciation of the original line in Latin script.\n"
-      .. "2. Romanize every line containing ANY character from these languages: "
+      .. "1. Do NOT translate.\n"
+      .. "2. For Japanese lines, return the phonetic reading in hiragana only (convert kanji to kana); do NOT write Latin romaji for Japanese. The app converts kana to Hepburn. Separate words with spaces, but NEVER put a space inside a word or conjugation (write うかんで, not うかん で; きえる, not きえ る; あぶく, not あぶ く). Write particles は, へ, を as separate phonetic tokens わ, え, お with spaces around them. For kanji with multiple readings, prefer the standard/common reading unless the lyric clearly requires a special reading (for example, 水面 is すいめん, not みなも). Examples: 翼はためかせ -> つばさ はためかせ; 花は咲いて -> はな わ さいて; 山へ行く -> やま え いく; 水を飲む -> みず お のむ.\n"
+      .. "3. For Korean, Chinese and other languages, return the normal romanization in Latin script (Revised Romanization, Hanyu Pinyin, standard transliteration). For a mixed line, keep Latin words unchanged and process only the non-Latin part.\n"
+      .. "4. Process every line containing ANY character from these languages: "
       .. cfg.romanizationLanguages
-      .. ". For a mixed line, keep the Latin words unchanged and romanize only the non-Latin part.\n"
-      .. "3. Use standard Hepburn for Japanese, Revised Romanization for Korean, Hanyu Pinyin for Mandarin, and standard transliteration for other scripts.\n"
-      .. "4. Return an empty string ONLY when the line contains no character from those languages (pure Latin-script text, empty lines, or punctuation-only markers such as ♪).\n"
+      .. ". Return an empty string ONLY when the line contains no character from those languages (pure Latin-script text, empty lines, or punctuation-only markers such as ♪).\n"
       .. "5. Preserve the exact line count and order: return exactly "
       .. count
       .. " items. Never merge, split, reorder or skip lines.\n"
