@@ -115,16 +115,28 @@ end
 
 local function isAllowedPunctuation(cp)
   return cp < 0x0370
-    or cp == 0x3000
-    or cp == 0x3001
-    or cp == 0x3002
-    or cp == 0x300C
-    or cp == 0x300D
-    or cp == 0x300E
-    or cp == 0x300F
-    or cp == 0x30FB
-    or (cp >= 0x2000 and cp <= 0x206F)
-    or (cp >= 0xFF01 and cp <= 0xFF0F)
+    or (cp >= 0x3000 and cp <= 0x303F) -- CJK symbols and punctuation
+    or cp == 0x30FB -- katakana middle dot
+    or (cp >= 0x2000 and cp <= 0x206F) -- general punctuation
+    or (cp >= 0xFF01 and cp <= 0xFF60) -- fullwidth forms
+end
+
+local function punctuationFor(cp)
+  if cp >= 0xFF01 and cp <= 0xFF5E then
+    return string.char(cp - 0xFEE0)
+  end
+  if cp == 0x3001 then
+    return ", "
+  elseif cp == 0x3002 then
+    return "."
+  elseif cp == 0x3000 or cp == 0x30FB then
+    return " "
+  elseif cp == 0x300C or cp == 0x300E then
+    return '"'
+  elseif cp == 0x300D or cp == 0x300F then
+    return '"'
+  end
+  return utf8.char(cp)
 end
 
 -- Model readings sometimes put a space inside a word (うかん で, きえ る, あぶ く).
@@ -267,7 +279,7 @@ function M.kanaReadingToRomaji(value)
         out[#out + 1] = romaji
         index += step
       elseif isAllowedPunctuation(cp) then
-        out[#out + 1] = ch
+        out[#out + 1] = punctuationFor(cp)
         index += 1
       else
         return nil
