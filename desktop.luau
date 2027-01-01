@@ -137,7 +137,6 @@ end
 -- ── Layout ──────────────────────────────────────────────────────────────────
 
 local INACTIVE_SCALE = clamp(INACTIVE_FONT_SIZE / FONT_SIZE, 0.1, 2)
-local MAX_LINE_SCALE = math.max(1, INACTIVE_SCALE)
 -- Leave 1.5x the font size for every text row: font ascenders/descenders can
 -- exceed a bare fontSize+4 box and the viewport clip would cut the bottom off.
 local PRIMARY_HEIGHT = math.max(FONT_SIZE + 6, math.floor(FONT_SIZE * 1.5 + 0.5))
@@ -247,6 +246,8 @@ local shownGeneration = 0
 local slideActive = false
 local slideStartMs = 0
 local slideDurationMs = 0
+local slidePitch = 0
+local lastSlotHeights = nil
 
 local visible = false
 local presence = 0 -- 0 hidden, 1 shown; may overshoot slightly on OutBack
@@ -579,6 +580,7 @@ local function refresh()
 
   -- Slide rows up by one row when playback advances to the next line of the
   -- same lyrics; any jump (seek, track change) snaps instead.
+  local slideJustStarted = false
   if currentIndex ~= nil
     and shownLine ~= nil
     and shownGeneration == linesGeneration
@@ -586,6 +588,9 @@ local function refresh()
     and ANIMATE
     and activeSlot > 1
   then
+    if not slideActive then
+      slideJustStarted = true
+    end
     slideActive = true
     slideStartMs = nowMs
     slideDurationMs = SLIDE_MS
@@ -635,6 +640,21 @@ local function refresh()
   local maxTranslationLines = 1
   local hasRomanization = false
   local hasTranslation = false
+  local function activityForSlot(slot)
+    if not ready then
+      return 0
+    end
+    if slideActive then
+      if slot == activeSlot then
+        return slideEased
+      elseif slot == activeSlot - 1 then
+        return 1 - slideEased
+      end
+    elseif currentIndex ~= nil and slot == activeSlot then
+      return 1
+    end
+    return 0
+  end
   if ready then
     for slot = 1, VISIBLE_LINES do
       local lineIndex = if plainMode then slot else base + slot - activeSlot
@@ -646,25 +666,26 @@ local function refresh()
           translation = ""
         end
         local romanization = line.romanization or ""
+        local slotScale = INACTIVE_SCALE + (1 - INACTIVE_SCALE) * activityForSlot(slot)
         local primaryText = if TRANSLATION_MODE == "replace"
             and showTranslationEffective
             and translation ~= ""
           then translation
           else text
         maxPrimaryLines =
-          math.max(maxPrimaryLines, estimateLineCount(primaryText, FONT_SIZE * MAX_LINE_SCALE, TEXT_WIDTH))
+          math.max(maxPrimaryLines, estimateLineCount(primaryText, FONT_SIZE * slotScale, TEXT_WIDTH))
         if AI_ROMANIZATION and showRomanizationEffective and romanization ~= "" then
           hasRomanization = true
           maxRomanizationLines = math.max(
             maxRomanizationLines,
-            estimateLineCount(romanization, ROMANIZATION_FONT_SIZE * MAX_LINE_SCALE, TEXT_WIDTH)
+            estimateLineCount(romanization, ROMANIZATION_FONT_SIZE * slotScale, TEXT_WIDTH)
           )
         end
         if TRANSLATION_MODE == "below" and showTranslationEffective and translation ~= "" then
           hasTranslation = true
           maxTranslationLines = math.max(
             maxTranslationLines,
-            estimateLineCount(translation, TRANSLATION_FONT_SIZE * MAX_LINE_SCALE, TEXT_WIDTH)
+            estimateLineCount(translation, TRANSLATION_FONT_SIZE * slotScale, TEXT_WIDTH)
           )
         end
       end
@@ -700,8 +721,11 @@ local function refresh()
     + (if hasRomanization then romanizationRowHeight else 0)
     + translationRowHeight
     + extraGap
-  local rowPitch = rowHeight + lyricGap
   local viewportHeight = VISIBLE_LINES * rowHeight + (VISIBLE_LINES - 1) * lyricGap
+  if slideJustStarted then
+    slidePitch = ((lastSlotHeights and lastSlotHeights[1]) or rowHeight) + lyricGap
+  end
+  local slotHeights = {}
 
   for slot = 1, VISIBLE_LINES do
     local text = ""
@@ -721,20 +745,32 @@ local function refresh()
         romanization = line.romanization or ""
         slotHasRomanization = romanization ~= ""
       end
-      if slideActive then
-        if slot == activeSlot then
-          activity = slideEased
-        elseif slot == activeSlot - 1 then
-          activity = 1 - slideEased
-        end
-      elseif currentIndex ~= nil and slot == activeSlot then
-        activity = 1
-      end
+      activity = activityForSlot(slot)
     elseif slot == activeSlot and shouldShow then
       text = statusText
     end
 
     local activeScale = INACTIVE_SCALE + (1 - INACTIVE_SCALE) * activity
+    local layoutScale = math.min(activeScale, 1)
+    local primarySlotHeight = math.max(1, math.floor(primaryRowHeight * layoutScale + 0.5))
+    local romanizationSlotHeight = math.max(1, math.floor(romanizationRowHeight * layoutScale + 0.5))
+    local translationSlotHeight = math.max(1, math.floor(translationRowHeight * layoutScale + 0.5))
+    local slotElementGap = math.max(0, math.floor(elementGap * layoutScale + 0.5))
+    local slotTranslationGap = math.max(0, math.floor(translationGap * layoutScale + 0.5))
+    local hasSlotRomanization = AI_ROMANIZATION and showRomanizationEffective and slotHasRomanization
+    local showSlotTranslation = TRANSLATION_MODE == "below" and showTranslationEffective and translation ~= ""
+    local slotHeight = primarySlotHeight
+    if hasSlotRomanization then
+      slotHeight += romanizationSlotHeight + slotElementGap
+    end
+    if showSlotTranslation then
+      if hasSlotRomanization then
+        slotHeight += translationSlotHeight + 2 * slotElementGap + slotTranslationGap
+      else
+        slotHeight += translationSlotHeight + slotElementGap
+      end
+    end
+    slotHeights[slot] = slotHeight
     local primaryColor = if activity > 0.5 then ACTIVE_COLOR else INACTIVE_COLOR
     table.insert(contentKey, text .. "\0" .. romanization .. "\0" .. translation)
 
@@ -754,6 +790,7 @@ local function refresh()
       tostring(showTranslationEffective),
       tostring(elementGap),
       tostring(translationGap),
+      tostring(slotHeight),
       tostring(maxPrimaryLines),
       tostring(maxRomanizationLines),
       tostring(maxTranslationLines),
@@ -764,9 +801,8 @@ local function refresh()
       if TRANSLATION_MODE == "below" then
         table.insert(
           cellChildren,
-          makeLine(text, primaryColor, FONT_SIZE, primaryRowHeight, activeScale, maxPrimaryLines)
+          makeLine(text, primaryColor, FONT_SIZE, primarySlotHeight, activeScale, maxPrimaryLines)
         )
-        local hasSlotRomanization = AI_ROMANIZATION and showRomanizationEffective and slotHasRomanization
         if hasSlotRomanization then
           table.insert(
             cellChildren,
@@ -774,18 +810,18 @@ local function refresh()
               romanization,
               ROMANIZATION_COLOR,
               ROMANIZATION_FONT_SIZE,
-              romanizationRowHeight,
+              romanizationSlotHeight,
               activeScale,
               maxRomanizationLines
             )
           )
         end
-        if hasTranslation then
-          if hasSlotRomanization and translationGap > 0 then
+        if showSlotTranslation then
+          if hasSlotRomanization and slotTranslationGap > 0 then
             table.insert(cellChildren, ui.column({
               key = "translation-gap",
               width = WIDTH,
-              height = translationGap,
+              height = slotTranslationGap,
             }))
           end
           table.insert(
@@ -794,7 +830,7 @@ local function refresh()
               translation,
               TRANSLATION_COLOR,
               TRANSLATION_FONT_SIZE,
-              translationRowHeight,
+              translationSlotHeight,
               activeScale,
               maxTranslationLines
             )
@@ -803,12 +839,12 @@ local function refresh()
       elseif showTranslationEffective and translation ~= "" then
         table.insert(
           cellChildren,
-          makeLine(translation, primaryColor, FONT_SIZE, primaryRowHeight, activeScale, maxPrimaryLines)
+          makeLine(translation, primaryColor, FONT_SIZE, primarySlotHeight, activeScale, maxPrimaryLines)
         )
       else
         table.insert(
           cellChildren,
-          makeLine(text, primaryColor, FONT_SIZE, primaryRowHeight, activeScale, maxPrimaryLines)
+          makeLine(text, primaryColor, FONT_SIZE, primarySlotHeight, activeScale, maxPrimaryLines)
         )
       end
       cached = {
@@ -816,10 +852,10 @@ local function refresh()
         node = ui.column({
           key = "slot-" .. slot,
           width = WIDTH,
-          height = rowHeight,
+          height = slotHeight,
           align = "center",
           justify = "center",
-          gap = elementGap,
+          gap = slotElementGap,
         }, cellChildren),
       }
       slotCache[slot] = cached
@@ -827,13 +863,15 @@ local function refresh()
     table.insert(children, cached.node)
   end
 
-  local slideOffsetY = if slideActive then (1 - slideEased) * rowPitch else 0
+  lastSlotHeights = slotHeights
+  local slideOffsetY = if slideActive then (1 - slideEased) * slidePitch else 0
   local tree = ui.column({
     key = "viewport",
     width = WIDTH,
     height = viewportHeight,
     clip = true,
     align = "center",
+    justify = "center",
     opacity = clampedPresence,
     scale = 0.6 + 0.4 * presence,
     translateY = (1 - clampedPresence) * SHOW_OFFSET_Y,

@@ -191,7 +191,7 @@ entry = "desktop.luau"
   type = "int"
   label_key = "settings.lyric_gap.label"
   description_key = "settings.lyric_gap.description"
-  default = 6
+  default = 18
   min = 0
   max = 64
 

@@ -128,7 +128,7 @@ a search result) are sent through `control_request` / `search_request` /
 | `inactive_font_size` | `int` | `16` | Text size of the surrounding lines in pixels (6–96). |
 | `width` | `int` | `640` | Width of the lyric block in pixels (100–4000). |
 | `visible_lines` | `int` | `5` | Number of lyric rows in the clipped viewport (1–15). |
-| `lyric_gap` | `int` | `6` | Vertical spacing between lyric lines in pixels (0–64). |
+| `lyric_gap` | `int` | `18` | Vertical spacing between lyric lines in pixels (0–64). |
 | `element_gap` | `int` | `0` | Vertical spacing between elements inside one lyric (original, romanization, translation) in pixels (0–64). |
 | `translation_gap` | `int` | `0` | Extra spacing between the romanization row and the translation row in pixels (0–64). |
 | `max_lines` | `int` | `3` | Maximum visual lines per lyric element (1–6). Lines wrap when they exceed `width`; wrapping is visual only and the service/AI still receives the original single lyric line. |
