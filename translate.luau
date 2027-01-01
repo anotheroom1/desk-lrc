@@ -1303,8 +1303,14 @@ function M.prepare(lyricKey, texts, offline, allowRequest)
   if record ~= nil
     and type(record.lines) == "table"
     and #record.lines == #texts
-    and cachedRomanizationsUsable(record, texts, cfg)
-    and not (allowRequest == true and (record.partial == true or recordHasMissing(record, texts, cfg)))
+    and not (
+      allowRequest == true
+      and (
+        record.partial == true
+        or recordHasMissing(record, texts, cfg)
+        or not cachedRomanizationsUsable(record, texts, cfg)
+      )
+    )
   then
     return record.lines, "ready", key .. "#" .. tostring(cacheVersion), record.romanizations
   end
