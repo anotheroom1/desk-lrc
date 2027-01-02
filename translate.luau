@@ -279,6 +279,7 @@ local function load()
 end
 
 local pendingSaveBody = nil
+local saveTick = 0
 
 local function writeCache(body)
   if cachePath == nil then
@@ -1544,7 +1545,8 @@ function M.flush()
     return
   end
   pendingSaveBody = body
-  noctalia.state.set("translate_write", tostring(noctalia.nowMs()))
+  saveTick += 1
+  noctalia.state.set("translate_write", "write:" .. tostring(saveTick))
 end
 
 function M.write()

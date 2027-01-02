@@ -37,7 +37,11 @@ function M.dueLine(lines, positionMs)
   local found = nil
   while low <= high do
     local mid = (low + high) // 2
-    if lines[mid].timeMs <= positionMs then
+    local lineTime = lines[mid].timeMs
+    if type(lineTime) ~= "number" then
+      lineTime = 0
+    end
+    if lineTime <= positionMs then
       found = mid
       low = mid + 1
     else

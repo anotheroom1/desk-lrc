@@ -2118,7 +2118,15 @@ noctalia.setUpdateInterval(INIT_TICK_MS)
 
 function update()
   if initStep < INIT_LOAD_STEPS then
-    runInitStep()
+    local ok, err = pcall(runInitStep)
+    if not ok then
+      noctalia.log("desk-lrc: init step failed: " .. tostring(err))
+      if not manualOverlaysDone then
+        manualOverlaysDone = true
+      else
+        initStep += 1
+      end
+    end
     if initStep == INIT_LOAD_STEPS then
       noctalia.setUpdateInterval(POLL_MS)
     end
@@ -2233,17 +2241,22 @@ end)
 
 -- Translation responses are parsed and saved in their own state-watch
 -- callbacks so each step gets a fresh 25 ms CPU budget.
+local stateTick = 0
+local function nextStateTick()
+  stateTick += 1
+  return tostring(stateTick)
+end
 noctalia.state.watch("translate_work", function(_value)
   local hasMore = translate.pump()
   if hasMore then
-    noctalia.state.set("translate_work", "more:" .. tostring(noctalia.nowMs()))
+    noctalia.state.set("translate_work", "more:" .. nextStateTick())
   end
 end)
 noctalia.state.watch("translate_finish", function(_value)
   local hasMore = translate.finish()
-  noctalia.state.set("translate_flush", tostring(noctalia.nowMs()))
+  noctalia.state.set("translate_flush", nextStateTick())
   if hasMore then
-    noctalia.state.set("translate_finish", "more:" .. tostring(noctalia.nowMs()))
+    noctalia.state.set("translate_finish", "more:" .. nextStateTick())
   end
 end)
 noctalia.state.watch("translate_flush", function(_value)

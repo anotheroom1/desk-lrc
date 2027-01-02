@@ -327,6 +327,20 @@ local function onLyrics(value)
       })
     end
   end
+  -- A provider or manual selection could return lines out of order; playback.dueLine
+  -- uses binary search and would stick on the wrong line. Sort defensively.
+  local sorted = true
+  for i = 2, #list do
+    if (list[i].timeMs or 0) < (list[i - 1].timeMs or 0) then
+      sorted = false
+      break
+    end
+  end
+  if not sorted then
+    table.sort(list, function(a, b)
+      return (a.timeMs or 0) < (b.timeMs or 0)
+    end)
+  end
   displayLines = list
   linesGeneration += 1
 end
